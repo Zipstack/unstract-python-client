@@ -7,7 +7,7 @@ import httpx
 
 from ... import errors
 from ...client import AuthenticatedClient, Client
-from ...models.error_response import ErrorResponse
+from ...models.deployment_error_response import DeploymentErrorResponse
 from ...models.execute_request import ExecuteRequest
 from ...models.execute_response import ExecuteResponse
 from ...types import UNSET, Response, Unset
@@ -40,34 +40,34 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> ErrorResponse | ExecuteResponse | None:
+) -> DeploymentErrorResponse | ExecuteResponse | None:
     if response.status_code == 200:
         response_200 = ExecuteResponse.from_dict(response.json())
 
         return response_200
 
     if response.status_code == 400:
-        response_400 = ErrorResponse.from_dict(response.json())
+        response_400 = DeploymentErrorResponse.from_dict(response.json())
 
         return response_400
 
     if response.status_code == 401:
-        response_401 = ErrorResponse.from_dict(response.json())
+        response_401 = DeploymentErrorResponse.from_dict(response.json())
 
         return response_401
 
     if response.status_code == 403:
-        response_403 = ErrorResponse.from_dict(response.json())
+        response_403 = DeploymentErrorResponse.from_dict(response.json())
 
         return response_403
 
     if response.status_code == 404:
-        response_404 = ErrorResponse.from_dict(response.json())
+        response_404 = DeploymentErrorResponse.from_dict(response.json())
 
         return response_404
 
     if response.status_code == 413:
-        response_413 = ErrorResponse.from_dict(response.json())
+        response_413 = DeploymentErrorResponse.from_dict(response.json())
 
         return response_413
 
@@ -77,7 +77,7 @@ def _parse_response(
         return response_422
 
     if response.status_code == 429:
-        response_429 = ErrorResponse.from_dict(response.json())
+        response_429 = DeploymentErrorResponse.from_dict(response.json())
 
         return response_429
 
@@ -87,12 +87,12 @@ def _parse_response(
         return response_500
 
     if response.status_code == 502:
-        response_502 = ErrorResponse.from_dict(response.json())
+        response_502 = DeploymentErrorResponse.from_dict(response.json())
 
         return response_502
 
     if response.status_code == 504:
-        response_504 = ErrorResponse.from_dict(response.json())
+        response_504 = DeploymentErrorResponse.from_dict(response.json())
 
         return response_504
 
@@ -104,7 +104,7 @@ def _parse_response(
 
 def _build_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Response[ErrorResponse | ExecuteResponse]:
+) -> Response[DeploymentErrorResponse | ExecuteResponse]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -119,7 +119,7 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
     body: ExecuteRequest | Unset = UNSET,
-) -> Response[ErrorResponse | ExecuteResponse]:
+) -> Response[DeploymentErrorResponse | ExecuteResponse]:
     """Execute an API deployment against documents
 
      Runs an API deployment. Takes a deployment key — either the deployment's own key, or a global API
@@ -144,7 +144,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[ErrorResponse | ExecuteResponse]
+        Response[DeploymentErrorResponse | ExecuteResponse]
     """
 
     kwargs = _get_kwargs(
@@ -166,7 +166,7 @@ def sync(
     *,
     client: AuthenticatedClient,
     body: ExecuteRequest | Unset = UNSET,
-) -> ErrorResponse | ExecuteResponse | None:
+) -> DeploymentErrorResponse | ExecuteResponse | None:
     """Execute an API deployment against documents
 
      Runs an API deployment. Takes a deployment key — either the deployment's own key, or a global API
@@ -191,7 +191,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        ErrorResponse | ExecuteResponse
+        DeploymentErrorResponse | ExecuteResponse
     """
 
     return sync_detailed(
@@ -208,7 +208,7 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
     body: ExecuteRequest | Unset = UNSET,
-) -> Response[ErrorResponse | ExecuteResponse]:
+) -> Response[DeploymentErrorResponse | ExecuteResponse]:
     """Execute an API deployment against documents
 
      Runs an API deployment. Takes a deployment key — either the deployment's own key, or a global API
@@ -233,7 +233,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[ErrorResponse | ExecuteResponse]
+        Response[DeploymentErrorResponse | ExecuteResponse]
     """
 
     kwargs = _get_kwargs(
@@ -253,7 +253,7 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
     body: ExecuteRequest | Unset = UNSET,
-) -> ErrorResponse | ExecuteResponse | None:
+) -> DeploymentErrorResponse | ExecuteResponse | None:
     """Execute an API deployment against documents
 
      Runs an API deployment. Takes a deployment key — either the deployment's own key, or a global API
@@ -278,7 +278,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        ErrorResponse | ExecuteResponse
+        DeploymentErrorResponse | ExecuteResponse
     """
 
     return (

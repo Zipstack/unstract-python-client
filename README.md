@@ -130,6 +130,78 @@ with PlatformKeyClient("https://us-central.unstract.com", "your_platform_key") a
 
 Follow `next` for further pages. `api_key` falls back to `$UNSTRACT_PLATFORM_KEY`.
 
+## Agentic Extraction
+
+`AgenticExtractClient` runs the Agentic Extraction API — extraction against a
+key-value schema. It takes an **Agent-KV** key, which is neither a deployment key
+nor a platform key, so it is a third client rather than a method on either of the
+others. `api_key` falls back to `$UNSTRACT_AGENT_KV_KEY`.
+
+```python
+from unstract.api_deployments import AgenticExtractClient
+
+with AgenticExtractClient("https://us-central.unstract.com", "your_agent_kv_key") as client:
+    handle = client.submit(["my_extractor"], files="invoice.pdf")
+    client.wait_for(handle["job_id"])
+    result = client.result(handle["job_id"])
+    print(result["extractors"]["my_extractor"])
+```
+
+### Several documents at once
+
+Up to 32 documents in one request. Each becomes its own job with its own id,
+status and result; one `batch_id` groups them.
+
+```python
+batch = client.submit(["my_extractor"], files=["a.pdf", "b.pdf", "c.pdf"])
+print(batch["batch_id"])
+for job in client.batch_status(batch["batch_id"])["jobs"]:
+    print(job["job_id"], job["status"])
+```
+
+`files` takes paths, open binary file-likes, or `File` objects. `presigned_urls`
+has the server fetch the documents from your own bucket instead, and combines
+with `files` against the same cap of 32.
+
+### Concurrency: the server queues for you
+
+Your organization has a limit on how many jobs extract **concurrently**. Submits
+past it are accepted and sit `PENDING`, then dispatch as slots free — so you do
+not have to pace a batch against the limit, and a 429 from a submit means the
+per-key **request rate** limit (60/minute by default), not a full pool.
+
+Status, result and log reads are not rate-limited, so polling is safe. For many
+more documents than one request holds, `bounded_submit` paces the submits
+themselves:
+
+```python
+results = client.bounded_submit(
+    [{"extractors": ["my_extractor"], "files": name} for name in many_files],
+    slots=4,
+)
+```
+
+Results come back in input order, each either the submit's response or
+`{"error": "..."}` for one that was refused, so a single bad request does not
+discard the accepted ones. Prefer one multi-document `submit` where it fits: 32
+documents in one request counts once against the rate limit, not 32 times.
+
+Pass `webhook_url` to be called on completion instead of polling.
+
+### Shaping the response
+
+`include_metadata`, `include_metrics` and `include_extracted_text` shape the
+**response**, not the job, so the same job can be read twice at two shapes.
+`include_extracted_text` defaults to off — it is the largest field a result
+carries.
+
+### Human review
+
+`hitl_queue_name` pushes the completed extraction to a review queue, and
+`hitl_rules` decides which completed jobs get pushed. `hitl_packet_id` puts it in
+a review packet instead, which beats both — a packet push is unconditional, and
+passing `hitl_rules` alongside it is rejected.
+
 ## Errors
 
 Every error either client raises derives from `UnstractError`:
@@ -139,6 +211,8 @@ Every error either client raises derives from `UnstractError`:
 | `UnstractError` | base of both — catch this to catch everything |
 | `APIDeploymentError` | `APIDeploymentsClient` |
 | `PlatformClientError` | `PlatformKeyClient` |
+| `AgenticExtractError` | `AgenticExtractClient` |
+| `AgenticExtractQueueTimeout` | a job the server failed for waiting too long for a free concurrency slot — nothing was wrong with the request, so resubmit later |
 
 `APIDeploymentsClientException` is an alias of `UnstractError`, so existing
 `except` clauses keep working.
@@ -150,8 +224,8 @@ Transport failures are raised as the `requests` exception types
 
 `unstract.api_deployments._sdk_docstudio` is generated from the deployment API's
 OpenAPI spec by `tools/gen_sdk.sh` and is an implementation detail of the
-transport. `APIDeploymentsClient` and `PlatformKeyClient` are the supported
-surface — import from those, or from the response models re-exported alongside
+transport. `APIDeploymentsClient`, `PlatformKeyClient` and
+`AgenticExtractClient` are the supported surface — import from those, or from the response models re-exported alongside
 them, not from the generated tree, which is regenerated wholesale whenever the
 spec moves.
 

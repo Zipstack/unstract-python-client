@@ -125,7 +125,8 @@ def sync_detailed(
     returns it — it cannot be fetched again.
 
     A still-running execution answers 422 carrying its current `status`, so a polling loop should treat
-    422 as the normal reply and stop on 200.
+    422 as the normal reply and stop on 200, or when `status` is `ERROR` or `STOPPED`. Those also answer
+    422 but the run has ended, and that read is the only one that carries its results.
 
     Args:
         org_name (str):
@@ -177,7 +178,8 @@ def sync(
     returns it — it cannot be fetched again.
 
     A still-running execution answers 422 carrying its current `status`, so a polling loop should treat
-    422 as the normal reply and stop on 200.
+    422 as the normal reply and stop on 200, or when `status` is `ERROR` or `STOPPED`. Those also answer
+    422 but the run has ended, and that read is the only one that carries its results.
 
     Args:
         org_name (str):
@@ -224,7 +226,8 @@ async def asyncio_detailed(
     returns it — it cannot be fetched again.
 
     A still-running execution answers 422 carrying its current `status`, so a polling loop should treat
-    422 as the normal reply and stop on 200.
+    422 as the normal reply and stop on 200, or when `status` is `ERROR` or `STOPPED`. Those also answer
+    422 but the run has ended, and that read is the only one that carries its results.
 
     Args:
         org_name (str):
@@ -274,7 +277,8 @@ async def asyncio(
     returns it — it cannot be fetched again.
 
     A still-running execution answers 422 carrying its current `status`, so a polling loop should treat
-    422 as the normal reply and stop on 200.
+    422 as the normal reply and stop on 200, or when `status` is `ERROR` or `STOPPED`. Those also answer
+    422 but the run has ended, and that read is the only one that carries its results.
 
     Args:
         org_name (str):

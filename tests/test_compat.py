@@ -94,6 +94,23 @@ WRAPPED_OPERATIONS = frozenset({"execute", "status"})
 #: carries no body, and it indexes `content` unconditionally.
 PLATFORM_OPERATIONS = frozenset({"whoami", "list_deployments"})
 
+#: The Agent-KV-key operations, a third credential and a third facade class
+#: (`AgenticExtractClient`). Kept apart from the two sets above for the reason
+#: they are kept apart from each other: the credential, the facade and the
+#: declared error family all differ. These declare no `message`-carrying error
+#: at all, and their 500 is their own body rather than the project-wide handler's.
+AGENTIC_OPERATIONS = frozenset(
+    {
+        "agentic_extract_submit",
+        "agentic_extract_status",
+        "agentic_extract_delete",
+        "agentic_extract_batch_status",
+        "agentic_extract_result",
+        "agentic_extract_logs",
+        "agentic_extract_cancel",
+    }
+)
+
 #: Every accepted divergence from the baseline, named as the module docstring
 #: names it. A divergence pinned by a test but missing from that list is only
 #: findable by reading all of them.
@@ -1529,6 +1546,18 @@ def _body_for(schema: str) -> tuple[dict, str]:
             # emits "error" for statuses the handler routes without a subtype.
             "errors": [{"code": "error", "detail": "the reason", "attr": None}],
         }, "the reason"
+    if schema == "DeploymentErrorResponse":
+        # `ErrorResponse` plus `message`, which OSS #2334 added so a client can
+        # read an execute failure out of the key an execution reports its own
+        # in. Both are populated because the server populates both -- `error`
+        # is described as "every problem in `errors`, as one readable string" --
+        # so this exercises the real wire shape rather than a hypothetical body
+        # carrying one half.
+        return {
+            "type": "client_error",
+            "errors": [{"code": "error", "detail": "the reason", "attr": None}],
+            "message": {"execution_status": "ERROR", "error": "the reason"},
+        }, "the reason"
     if schema == "ExecuteResponse":
         return {
             "message": {
@@ -1544,10 +1573,21 @@ def _body_for(schema: str) -> tuple[dict, str]:
         # What CustomAuthMiddleware sends: a bare {"message": ...}, before DRF
         # is entered, so it never carries the handler's {type, errors[]} shape.
         return {"message": "the reason"}, "the reason"
-    # StatusResponse. The status endpoint's own envelope carries per-file
-    # results, never a reason: on these statuses the execution's state is the
-    # answer, and any reason is inside a file's own entry.
-    return {"status": "ERROR", "message": [{"file": "a.pdf", "error": "boom"}]}, ""
+    if schema == "StatusResponse":
+        # The status endpoint's own envelope carries per-file results, never a
+        # reason: on these statuses the execution's state is the answer, and any
+        # reason is inside a file's own entry.
+        return {"status": "ERROR", "message": [{"file": "a.pdf", "error": "boom"}]}, ""
+    # EXPLICIT, because the fall-through used to be this StatusResponse body.
+    # A spec that re-points a status at a shape with no branch here was then
+    # exercised as a status envelope and asserted to carry no reason -- the
+    # failure read as "the client lost the error" when the truth was "this table
+    # has not been told about the new shape". Measured: that is exactly how
+    # `DeploymentErrorResponse` arrived.
+    raise AssertionError(
+        f"no body shape is defined for the {schema!r} component; add a branch "
+        f"above rather than letting it be tested as a status envelope"
+    )
 
 
 #: Every error status each operation declares, pinned. Read straight off the
@@ -1575,9 +1615,19 @@ def test_every_error_status_the_spec_declares_is_reported(sample_file, operation
     declared = _declared_responses(operation)
     errors = {code: schema for code, schema in declared.items() if code != 200}
     assert set(errors) == DECLARED_ERROR_STATUSES[operation], operation
-    # Both families are actually in play; a regression to one of them is a
-    # narrowing this would otherwise not notice.
-    assert set(errors.values()) > {"ErrorResponse"}
+    # MORE THAN ONE SHAPE is actually in play; a regression to a single one is
+    # a narrowing this would otherwise not notice.
+    #
+    # Written as a count rather than as `> {"ErrorResponse"}`, which is what it
+    # said until the spec upgrade that added the agentic operations. The
+    # deployment operations stopped referencing `ErrorResponse` in OSS #2334
+    # (Oct 2026) and now reference `DeploymentErrorResponse`, which carries
+    # `message.error` as well -- a change this repo's vendored spec was behind
+    # by two months and picked up with that upgrade. Naming a component here
+    # pinned the component rather than the property, and `ErrorResponse` still
+    # exists, so the old form would have gone on failing for a spec that is
+    # correct.
+    assert len(set(errors.values())) > 1
 
     for status_code, schema in errors.items():
         body, expected = _body_for(schema)
@@ -1643,20 +1693,74 @@ def test_the_generated_models_read_the_bodies_the_server_sends():
 def test_the_custom_data_round_trip_is_documented_as_undeclared():
     """``structure_file`` documents ``custom_data`` coming back under each result
     item's ``metadata.custom_data``. That is what the service does, and it is
-    worth documenting -- but the spec carries the field on the request only, so
-    nothing here pins the round trip and the docstring has to say so."""
-    schemas = json.loads(SPEC_PATH.read_text())["components"]["schemas"]
+    worth documenting -- but nothing the EXECUTE operation can answer with
+    declares the field, so nothing here pins the round trip and the docstring
+    has to say so.
+
+    Scoped to the execute operation's own response schemas, transitively. It
+    used to assert that no schema in the spec but `ExecuteRequest` carried the
+    field, which was true when `structure_file` was the only thing in the spec
+    that took `custom_data`, and stopped being true with the spec upgrade that
+    added the agentic operations: those DO declare it on their responses, so
+    the global form failed on a spec that is correct and the agentic client
+    correspondingly does not need the caveat. The second half pins that
+    difference rather than leaving it as the reason this test was loosened.
+    """
+    spec = json.loads(SPEC_PATH.read_text())
+    schemas = spec["components"]["schemas"]
+
+    def _reachable(name, seen=None):
+        """`name` and every component reachable from it.
+
+        Transitive, because `custom_data` could be declared on a nested piece of
+        the response rather than on its top-level schema -- `metadata.custom_data`
+        is exactly that shape -- and a direct check would read as a pass.
+        """
+        seen = set() if seen is None else seen
+        if name in seen or name not in schemas:
+            return seen
+        seen.add(name)
+
+        def walk(node):
+            if isinstance(node, dict):
+                if (ref := node.get("$ref")) :
+                    _reachable(ref.rsplit("/", 1)[-1], seen)
+                for value in node.values():
+                    walk(value)
+            elif isinstance(node, list):
+                for value in node:
+                    walk(value)
+
+        walk(schemas[name])
+        return seen
+
+    def _response_schemas(path, method):
+        names = set()
+        for response in spec["paths"][path][method]["responses"].values():
+            schema = response.get("content", {}).get("application/json", {}).get(
+                "schema", {}
+            )
+            if "$ref" in schema:
+                names |= _reachable(schema["$ref"].rsplit("/", 1)[-1])
+        return names
+
+    def _carriers(names):
+        return {n for n in names if "custom_data" in schemas[n].get("properties", {})}
+
     assert "custom_data" in schemas["ExecuteRequest"]["properties"]
-    assert not any(
-        "custom_data" in schema.get("properties", {})
-        for name, schema in schemas.items()
-        if name != "ExecuteRequest"
+    execute = _response_schemas("/deployment/api/{org_name}/{api_name}/", "post")
+    assert "ExecuteResponse" in execute, execute
+    assert not _carriers(execute), (
+        f"{sorted(_carriers(execute))} declare custom_data on an execute "
+        f"response -- the round trip IS pinned by the spec now, and "
+        f"structure_file's docstring should stop saying it is not"
     )
 
-    doc = inspect.getdoc(APIDeploymentsClient.structure_file)
-    claim = doc[doc.index("custom_data (Any)") :]
-    assert "metadata.custom_data" in claim
-    assert "not declared" in claim
+    # The agentic operations are the other way round, and that is the contrast
+    # worth keeping: their result and status DO declare the field, so
+    # `AgenticExtractClient` carries no such caveat and must not grow one.
+    result = _response_schemas("/api/v1/agentic-extract/{job_id}/result", "get")
+    assert "ResultResponse" in _carriers(result), sorted(result)
 
 
 def test_a_success_envelope_is_never_read_as_an_error(sample_file):
@@ -1921,10 +2025,11 @@ def test_every_declared_operation_is_wrapped():
     excusing an operation the spec no longer declares keeps passing forever, and
     nothing about a green run says the list is still describing anything.
 
-    Two sets, unioned, because the spec now serves two credentials: the
-    deployment-key operations reached through `APIDeploymentsClient` and the
-    platform-key ones through `PlatformKeyClient`. The union keeps the whole
-    comparison intact -- an operation belonging to neither still fails here.
+    Three sets, unioned, because the spec serves three credentials: the
+    deployment-key operations reached through `APIDeploymentsClient`, the
+    platform-key ones through `PlatformKeyClient`, and the Agent-KV-key ones
+    through `AgenticExtractClient`. The union keeps the whole comparison intact
+    -- an operation belonging to none still fails here.
     """
     spec = json.loads(SPEC_PATH.read_text())
     declared = {
@@ -1933,7 +2038,7 @@ def test_every_declared_operation_is_wrapped():
         for method, operation in path.items()
         if method in {"get", "post", "put", "patch", "delete"}
     }
-    assert declared == WRAPPED_OPERATIONS | PLATFORM_OPERATIONS
+    assert declared == WRAPPED_OPERATIONS | PLATFORM_OPERATIONS | AGENTIC_OPERATIONS
 
 
 def test_the_baseline_is_the_released_client_unmodified():

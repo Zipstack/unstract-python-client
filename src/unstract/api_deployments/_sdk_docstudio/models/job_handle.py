@@ -19,8 +19,10 @@ class JobHandle:
     Attributes:
         created_at (datetime.datetime):
         job_id (UUID):
-        queued (bool): True when the job is waiting for a concurrency slot rather than being dispatched now. `status` is
-            `pending` either way, so this is the only way to tell them apart -- see `AGENT_KV_RATE_LIMITING.md`.
+        queued (bool): True when the job is waiting for a concurrency slot rather than being dispatched now. In this
+            body a queued job reports `status` `pending` and a dispatched one `dispatched`; in the status document both read
+            `pending` until work starts, so this field is the only way to tell them apart there -- see
+            `AGENT_KV_RATE_LIMITING.md`.
         status (str): Lower-case job status.
         status_url (str): Path of this job's status endpoint, mount included.
     """

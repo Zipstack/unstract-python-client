@@ -52,10 +52,12 @@ def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
 ) -> (
     BatchSubmitResponse
+    | ErrorResponse
+    | SubmitFailed
+    | BatchSubmitResponse
     | JobHandle
     | ErrorResponse
     | ResultResponse
-    | SubmitFailed
     | None
 ):
     if response.status_code == 200:
@@ -93,15 +95,15 @@ def _parse_response(
 
         return response_400
 
-    if response.status_code == 401:
-        response_401 = ErrorResponse.from_dict(response.json())
-
-        return response_401
-
     if response.status_code == 402:
         response_402 = ErrorResponse.from_dict(response.json())
 
         return response_402
+
+    if response.status_code == 403:
+        response_403 = ErrorResponse.from_dict(response.json())
+
+        return response_403
 
     if response.status_code == 429:
         response_429 = ErrorResponse.from_dict(response.json())
@@ -109,9 +111,46 @@ def _parse_response(
         return response_429
 
     if response.status_code == 500:
-        response_500 = SubmitFailed.from_dict(response.json())
+
+        def _parse_response_500(
+            data: object,
+        ) -> BatchSubmitResponse | ErrorResponse | SubmitFailed:
+            try:
+                if not isinstance(data, dict):
+                    raise TypeError()
+                componentsschemas_agentic_extract_submit_failed_type_0 = (
+                    SubmitFailed.from_dict(data)
+                )
+
+                return componentsschemas_agentic_extract_submit_failed_type_0
+            except (TypeError, ValueError, AttributeError, KeyError):
+                pass
+            try:
+                if not isinstance(data, dict):
+                    raise TypeError()
+                componentsschemas_agentic_extract_submit_failed_type_1 = (
+                    BatchSubmitResponse.from_dict(data)
+                )
+
+                return componentsschemas_agentic_extract_submit_failed_type_1
+            except (TypeError, ValueError, AttributeError, KeyError):
+                pass
+            if not isinstance(data, dict):
+                raise TypeError()
+            componentsschemas_agentic_extract_submit_failed_type_2 = (
+                ErrorResponse.from_dict(data)
+            )
+
+            return componentsschemas_agentic_extract_submit_failed_type_2
+
+        response_500 = _parse_response_500(response.json())
 
         return response_500
+
+    if response.status_code == 501:
+        response_501 = ErrorResponse.from_dict(response.json())
+
+        return response_501
 
     if response.status_code == 503:
         response_503 = ErrorResponse.from_dict(response.json())
@@ -127,7 +166,13 @@ def _parse_response(
 def _build_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
 ) -> Response[
-    BatchSubmitResponse | JobHandle | ErrorResponse | ResultResponse | SubmitFailed
+    BatchSubmitResponse
+    | ErrorResponse
+    | SubmitFailed
+    | BatchSubmitResponse
+    | JobHandle
+    | ErrorResponse
+    | ResultResponse
 ]:
     return Response(
         status_code=HTTPStatus(response.status_code),
@@ -145,7 +190,13 @@ def sync_detailed(
     include_metadata: bool | Unset = True,
     include_metrics: bool | Unset = True,
 ) -> Response[
-    BatchSubmitResponse | JobHandle | ErrorResponse | ResultResponse | SubmitFailed
+    BatchSubmitResponse
+    | ErrorResponse
+    | SubmitFailed
+    | BatchSubmitResponse
+    | JobHandle
+    | ErrorResponse
+    | ResultResponse
 ]:
     """Submit one or more documents for agentic extraction
 
@@ -179,7 +230,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[BatchSubmitResponse | JobHandle | ErrorResponse | ResultResponse | SubmitFailed]
+        Response[BatchSubmitResponse | ErrorResponse | SubmitFailed | BatchSubmitResponse | JobHandle | ErrorResponse | ResultResponse]
     """
 
     kwargs = _get_kwargs(
@@ -205,10 +256,12 @@ def sync(
     include_metrics: bool | Unset = True,
 ) -> (
     BatchSubmitResponse
+    | ErrorResponse
+    | SubmitFailed
+    | BatchSubmitResponse
     | JobHandle
     | ErrorResponse
     | ResultResponse
-    | SubmitFailed
     | None
 ):
     """Submit one or more documents for agentic extraction
@@ -243,7 +296,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        BatchSubmitResponse | JobHandle | ErrorResponse | ResultResponse | SubmitFailed
+        BatchSubmitResponse | ErrorResponse | SubmitFailed | BatchSubmitResponse | JobHandle | ErrorResponse | ResultResponse
     """
 
     return sync_detailed(
@@ -263,7 +316,13 @@ async def asyncio_detailed(
     include_metadata: bool | Unset = True,
     include_metrics: bool | Unset = True,
 ) -> Response[
-    BatchSubmitResponse | JobHandle | ErrorResponse | ResultResponse | SubmitFailed
+    BatchSubmitResponse
+    | ErrorResponse
+    | SubmitFailed
+    | BatchSubmitResponse
+    | JobHandle
+    | ErrorResponse
+    | ResultResponse
 ]:
     """Submit one or more documents for agentic extraction
 
@@ -297,7 +356,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[BatchSubmitResponse | JobHandle | ErrorResponse | ResultResponse | SubmitFailed]
+        Response[BatchSubmitResponse | ErrorResponse | SubmitFailed | BatchSubmitResponse | JobHandle | ErrorResponse | ResultResponse]
     """
 
     kwargs = _get_kwargs(
@@ -321,10 +380,12 @@ async def asyncio(
     include_metrics: bool | Unset = True,
 ) -> (
     BatchSubmitResponse
+    | ErrorResponse
+    | SubmitFailed
+    | BatchSubmitResponse
     | JobHandle
     | ErrorResponse
     | ResultResponse
-    | SubmitFailed
     | None
 ):
     """Submit one or more documents for agentic extraction
@@ -359,7 +420,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        BatchSubmitResponse | JobHandle | ErrorResponse | ResultResponse | SubmitFailed
+        BatchSubmitResponse | ErrorResponse | SubmitFailed | BatchSubmitResponse | JobHandle | ErrorResponse | ResultResponse
     """
 
     return (

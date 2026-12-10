@@ -1225,9 +1225,20 @@ class AgenticExtractClient(_HttpxFacade):
     **Concurrency is the server's business now, not yours.** An organisation has
     a limit on concurrently-extracting jobs; submits past it are accepted and
     QUEUED (`PENDING`), then dispatched as slots free. So a batch does not need
-    rate-limiting by the caller, and a 429 from a submit means the per-key
-    request rate limit (60/minute by default), not a full pool -- which is why
-    `bounded_submit` below sizes itself against that limit and nothing else.
+    the caller to chase a full pool.
+
+    A submit 429 carries `errors[0].code`, and the four values need different
+    responses -- read it rather than retrying blind:
+
+    * `key_rate_limit_exceeded` -- the per-key request rate (60/minute by
+      default). Carries an exact `Retry-After`; the retry policy honours it.
+    * `queue_full` -- the organisation is at its waiting-jobs bound. NO
+      `Retry-After`: capacity frees as jobs finish, so poll a job you already
+      hold instead of resubmitting.
+    * `limiter_unavailable` -- a limiter backend is unreachable and the request
+      was refused rather than run unmetered. A deployment problem, not yours.
+    * `org_` / `platform_concurrency_limit_exceeded` -- a ceiling is full AND
+      server-side queueing is disabled. Not sent in a default deployment.
 
     Status, result and log reads are not rate-limited, so a poll loop is safe.
     """
@@ -1731,6 +1742,14 @@ class AgenticExtractClient(_HttpxFacade):
         default), which submits do count against -- and which a thread per
         document would walk straight into on a large batch. Status, result and
         log reads are not rate-limited, so poll freely afterwards.
+
+        **`slots` does not bound the QUEUE, and a long run can still be
+        refused.** An organisation also has a bound on how many jobs may be
+        waiting at once; past it a submit is refused with `queue_full` and no
+        `Retry-After`, because capacity frees as jobs finish rather than after
+        a fixed interval. Those come back as `{"error": ...}` entries like any
+        other refusal, so check for them and drain before submitting more
+        rather than reading a full return list as full acceptance.
 
         Prefer ONE multi-document :meth:`submit` where you can: 32 documents in
         a single request is one submit against that limit, not 32. This is for

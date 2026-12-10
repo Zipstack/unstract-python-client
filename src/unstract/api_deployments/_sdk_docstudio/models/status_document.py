@@ -25,7 +25,7 @@ class StatusDocument:
 
     The optional keys are omitted rather than nulled: a job that named no
     review queue gets the document it would have got before review existed.
-    See `docs/agent-kv-api.md` §7.2.
+    See `docs/agent-kv-api.md` §4.
 
         Attributes:
             adapters (StatusDocumentAdapters): The adapter this run spent, by role -- reported because you chose them and
@@ -35,6 +35,9 @@ class StatusDocument:
             extractors (StatusDocumentExtractors): Keyed by extractor name.
             job_id (UUID):
             pages_total (int | None):
+            queued (bool): True while the job is waiting for a concurrency slot. `status` is `pending` for a queued job and
+                for one that has been dispatched but not started, so this is the only way to tell a progressing queue from a
+                stuck job.
             started_at (datetime.datetime | None):
             status (str): Lower-case job status.
             custom_data (Any | Unset): Echoed back, and absent when you sent none.
@@ -53,6 +56,7 @@ class StatusDocument:
     extractors: StatusDocumentExtractors
     job_id: UUID
     pages_total: int | None
+    queued: bool
     started_at: datetime.datetime | None
     status: str
     custom_data: Any | Unset = UNSET
@@ -85,6 +89,8 @@ class StatusDocument:
         pages_total: int | None
         pages_total = self.pages_total
 
+        queued = self.queued
+
         started_at: None | str
         if isinstance(self.started_at, datetime.datetime):
             started_at = self.started_at.isoformat()
@@ -115,6 +121,7 @@ class StatusDocument:
                 "extractors": extractors,
                 "job_id": job_id,
                 "pages_total": pages_total,
+                "queued": queued,
                 "started_at": started_at,
                 "status": status,
             }
@@ -183,6 +190,8 @@ class StatusDocument:
 
         pages_total = _parse_pages_total(d.pop("pages_total"))
 
+        queued = d.pop("queued")
+
         def _parse_started_at(data: object) -> datetime.datetime | None:
             if data is None:
                 return data
@@ -219,6 +228,7 @@ class StatusDocument:
             extractors=extractors,
             job_id=job_id,
             pages_total=pages_total,
+            queued=queued,
             started_at=started_at,
             status=status,
             custom_data=custom_data,

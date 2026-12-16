@@ -445,7 +445,9 @@ class _HttpxFacade:
                 if hasattr(file_obj[1], "seek"):
                     file_obj[1].seek(0)
 
-    def _request_with_retry(self, method: str, url: str, **kwargs) -> httpx.Response:
+    def _request_with_retry(
+        self, method: str, url: str, *, refusals_only: bool = False, **kwargs
+    ) -> httpx.Response:
         """Makes an HTTP request with exponential backoff retry logic.
 
         Uses ``tenacity`` with additive jitter and Retry-After support.
@@ -453,6 +455,11 @@ class _HttpxFacade:
         Args:
             method (str): The HTTP method (e.g., "GET", "POST").
             url (str): The request URL.
+            refusals_only (bool): Retry ONLY a 429, and no transport failure.
+                For a request that may have been carried out: a 429 is the
+                server saying it did not accept the request, so replaying it
+                cannot duplicate anything, while a 5xx or a dropped connection
+                leaves that unknown and a retry can pay for the work twice.
             **kwargs: Additional keyword arguments passed to the transport.
 
         Returns:
@@ -523,8 +530,12 @@ class _HttpxFacade:
                 jitter=self.jitter,
             ),
             retry=(
-                retry_if_result(lambda r: self._is_retryable_status(r.status_code))
-                | retry_if_exception_type((ConnectionError, Timeout))
+                retry_if_result(lambda r: r.status_code == 429)
+                if refusals_only
+                else (
+                    retry_if_result(lambda r: self._is_retryable_status(r.status_code))
+                    | retry_if_exception_type((ConnectionError, Timeout))
+                )
             ),
             before_sleep=_before_sleep,
             retry_error_callback=_retry_error_callback,
@@ -1606,8 +1617,15 @@ class AgenticExtractClient(_HttpxFacade):
         # it ran and the response was lost, and a retry pays for every document
         # a second time. Without a timeout the request only enqueues, so a 5xx
         # means the enqueue failed and retrying cannot duplicate anything.
-        send = self._send if (timeout or 0) > 0 else self._request_with_retry
-        return self._read_or_raise(send(**kwargs), "agentic_extract_submit")
+        #
+        # A 429 is retried EITHER WAY. It is the server saying it refused the
+        # request, so there is no extraction to pay for twice -- and dropping
+        # it withdrew, from the inline form only, the `Retry-After` wait this
+        # client's own 429 handling promises.
+        return self._read_or_raise(
+            self._request_with_retry(refusals_only=(timeout or 0) > 0, **kwargs),
+            "agentic_extract_submit",
+        )
 
     def status(self, job_id: UUID | str) -> dict[str, Any]:
         """One job's current status, progress and timings.

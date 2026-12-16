@@ -611,7 +611,7 @@ def test_the_pinned_multipart_boundary_is_not_sent(tmp_path):
     assert "Content-Type" not in (captured.get("headers") or {})
 
 
-def test_a_sync_submit_is_not_retried(tmp_path):
+def test_a_sync_submit_is_not_retried_after_an_uncertain_failure(tmp_path):
     """A `timeout` above zero holds the request open while the extraction RUNS,
     so a 5xx may mean it ran and the response was lost. Retrying pays for every
     document again -- the rule `structure_file` already follows.
@@ -717,3 +717,51 @@ def test_a_document_that_cannot_be_opened_is_one_items_failure(tmp_path):
     )
     assert results[0] == {"job_id": str(good)}
     assert "missing.pdf" in results[1]["error"]
+
+
+def test_a_sync_submit_is_still_retried_after_a_refusal(tmp_path):
+    """The rule is about UNCERTAINTY, not about the inline form. A 429 is the
+    server saying it did not accept the request, so there is no extraction to
+    pay for twice -- and refusing to retry it withdrew, from this form only, the
+    `Retry-After` wait the client's own 429 handling promises the caller.
+    """
+    doc = tmp_path / "a.pdf"
+    doc.write_bytes(b"%PDF-1.4")
+    calls = []
+
+    def _fake(method, url, **kwargs):
+        calls.append(method)
+        return _response(
+            429, json_data={"errors": [{"code": "key_rate_limit_exceeded"}]}
+        )
+
+    client = _client(max_retries=2)
+    with patch.object(AgenticExtractClient, "_send", side_effect=_fake):
+        with pytest.raises(AgenticExtractError) as caught:
+            client.submit(["kv"], files=str(doc), timeout=30)
+
+    assert len(calls) == 3, calls
+    assert caught.value.code == "key_rate_limit_exceeded"
+
+
+def test_a_sync_submit_is_not_retried_after_a_dropped_connection(tmp_path):
+    """The other half of the narrowing: a transport failure on the inline form
+    leaves it unknown whether the extraction ran, so it keeps the no-retry rule
+    that the 429 above is the exception to.
+    """
+    # `requests`', not the builtin: that is the class the retry predicate names.
+    from requests.exceptions import ConnectionError as RequestsConnectionError
+
+    doc = tmp_path / "a.pdf"
+    doc.write_bytes(b"%PDF-1.4")
+    calls = []
+
+    def _fake(method, url, **kwargs):
+        calls.append(method)
+        raise RequestsConnectionError("dropped")
+
+    client = _client(max_retries=3)
+    with patch.object(AgenticExtractClient, "_send", side_effect=_fake):
+        with pytest.raises(RequestsConnectionError):
+            client.submit(["kv"], files=str(doc), timeout=30)
+    assert len(calls) == 1, calls

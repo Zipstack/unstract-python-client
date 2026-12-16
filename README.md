@@ -167,8 +167,14 @@ with `files` against the same cap of 32.
 
 Your organization has a limit on how many jobs extract **concurrently**. Submits
 past it are accepted and sit `PENDING`, then dispatch as slots free — so you do
-not have to pace a batch against the limit, and a 429 from a submit means the
-per-key **request rate** limit (60/minute by default), not a full pool.
+not have to pace a batch against the limit, and a 429 from a submit does not
+mean a full pool.
+
+It does not always mean your request rate either. Read `err.code` on the
+`AgenticExtractError`: `key_rate_limit_exceeded` is the per-key request rate
+(60/minute by default) and carries an exact `Retry-After` the client honours;
+`queue_full` means your organization is at its bound on jobs *waiting*, carries
+no `Retry-After`, and asks you to let jobs finish rather than resubmit.
 
 Status, result and log reads are not rate-limited, so polling is safe. For many
 more documents than one request holds, `bounded_submit` paces the submits
@@ -180,6 +186,10 @@ results = client.bounded_submit(
     slots=4,
 )
 ```
+
+`slots` bounds how many submits are in flight at once, which keeps a large
+batch from opening a connection per document; it is not a cap on requests per
+minute, so fast replies can still reach the per-key limit.
 
 Results come back in input order, each either the submit's response or
 `{"error": "..."}` for one that was refused, so a single bad request does not

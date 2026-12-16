@@ -56,7 +56,7 @@ def _response(status_code=200, json_data=None, text=None):
     return httpx.Response(status_code, json=json_data if json_data is not None else {})
 
 
-def _sent(method_name, *args, status_code=200, json_data=None, **kwargs):
+def _sent(method_name, *args, status_code=200, json_data=None, text=None, **kwargs):
     """Call one method with the transport mocked, and return what it sent.
 
     Returns `(captured_kwargs, result)`. Patching `_send` rather than the
@@ -68,7 +68,7 @@ def _sent(method_name, *args, status_code=200, json_data=None, **kwargs):
 
     def _fake(method, url, **send_kwargs):
         captured.update(method=method, url=url, **send_kwargs)
-        return _response(status_code, json_data)
+        return _response(status_code, json_data, text)
 
     with patch.object(AgenticExtractClient, "_send", side_effect=_fake):
         result = getattr(client, method_name)(*args, **kwargs)
@@ -541,3 +541,179 @@ def test_a_transport_failure_is_not_swallowed_per_item():
 def test_a_pool_of_no_slots_is_refused():
     with pytest.raises(AgenticExtractError, match="at least 1"):
         _client().bounded_submit([], slots=0)
+
+
+# --------------------------------------------------------------------------- #
+# Six ways the facade mis-sent or mis-read a request that the server handled
+# correctly. Reported by greptile on #32.
+# --------------------------------------------------------------------------- #
+
+
+def test_a_successful_delete_does_not_raise():
+    """The server answers 204 with no body, by its own published contract. Read
+    as an unreadable body, every successful deletion raised -- telling the caller
+    their request failed after the documents were already destroyed, and sending
+    them to retry a delete that had worked.
+    """
+    captured, result = _sent("delete", JOB_ID, status_code=204, text="")
+    assert result == {}
+    assert captured["method"].lower() == "delete"
+
+
+def test_a_two_hundred_with_an_unreadable_body_still_raises():
+    """The 204 above is admitted on its STATUS, not on the missing body: a 200
+    whose body did not parse is a broken response, and reading it as an empty
+    success would hand the caller `{}` where a result was promised.
+    """
+    with pytest.raises(AgenticExtractError, match="unreadable body"):
+        _sent("delete", JOB_ID, status_code=200, text="<html>gateway</html>")
+
+
+def test_one_upload_beside_a_presigned_url_is_sent_as_a_batch(tmp_path):
+    """The server refuses `file` outright when anything else names a document --
+    "`file` takes one document and combines with nothing" -- so a single upload
+    alongside a URL was a 400 at the door. It IS a batch: two documents, and a
+    batch handle is the shape the server answers in.
+    """
+    doc = tmp_path / "a.pdf"
+    doc.write_bytes(b"%PDF-1.4")
+    captured, _ = _sent(
+        "submit",
+        ["kv"],
+        files=str(doc),
+        presigned_urls=["https://b.s3.amazonaws.com/x?sig=1"],
+    )
+    assert "files" in _parts(captured)
+    assert "file" not in _parts(captured)
+
+
+def test_one_upload_alone_is_still_sent_as_a_single_document(tmp_path):
+    """The exception above is scoped to a mixed submit. A lone document must keep
+    using `file`, because that is what makes the server answer a bare job handle
+    rather than a batch -- this method's documented return for the common case.
+    """
+    doc = tmp_path / "a.pdf"
+    doc.write_bytes(b"%PDF-1.4")
+    captured, _ = _sent("submit", ["kv"], files=str(doc))
+    assert "file" in _parts(captured)
+    assert "files" not in _parts(captured)
+
+
+def test_the_pinned_multipart_boundary_is_not_sent(tmp_path):
+    """The generated builder pins `boundary=+++`. A document carrying those
+    delimiter bytes would split into extra parts or truncate mid-upload, with the
+    server none the wiser -- so the header is dropped and the transport picks a
+    random boundary, as the deployment upload path already did.
+    """
+    doc = tmp_path / "a.pdf"
+    doc.write_bytes(b'\r\n--+++\r\nContent-Disposition: form-data; name="x"\r\n\r\n')
+    captured, _ = _sent("submit", ["kv"], files=str(doc))
+    assert "Content-Type" not in (captured.get("headers") or {})
+
+
+def test_a_sync_submit_is_not_retried(tmp_path):
+    """A `timeout` above zero holds the request open while the extraction RUNS,
+    so a 5xx may mean it ran and the response was lost. Retrying pays for every
+    document again -- the rule `structure_file` already follows.
+    """
+    doc = tmp_path / "a.pdf"
+    doc.write_bytes(b"%PDF-1.4")
+    calls = []
+
+    def _fake(method, url, **kwargs):
+        calls.append(method)
+        return _response(502, text="bad gateway")
+
+    client = _client(max_retries=3)
+    with patch.object(AgenticExtractClient, "_send", side_effect=_fake):
+        with pytest.raises(AgenticExtractError):
+            client.submit(["kv"], files=str(doc), timeout=30)
+    assert len(calls) == 1, calls
+
+
+def test_a_queued_submit_is_still_retried(tmp_path):
+    """The converse, and the reason the branch is on `timeout` rather than off:
+    without one the request only ENQUEUES, so a 5xx means the enqueue failed and
+    a retry cannot duplicate anything. Dropping the retry there would surface
+    every transient 502 to the caller.
+    """
+    doc = tmp_path / "a.pdf"
+    doc.write_bytes(b"%PDF-1.4")
+    calls = []
+
+    def _fake(method, url, **kwargs):
+        calls.append(method)
+        return _response(502, text="bad gateway")
+
+    client = _client(max_retries=2, initial_delay=0, max_delay=0, jitter=0)
+    with patch.object(AgenticExtractClient, "_send", side_effect=_fake):
+        with pytest.raises(AgenticExtractError):
+            client.submit(["kv"], files=str(doc))
+    assert len(calls) > 1, calls
+
+
+def test_a_refusal_code_is_readable_on_the_exception():
+    """The class docstring tells a caller to branch on the 429's code rather than
+    retry blind -- `queue_full` asks them to drain, `key_rate_limit_exceeded`
+    carries a `Retry-After`. With only the formatted message they had to match on
+    prose.
+    """
+    with pytest.raises(AgenticExtractError) as caught:
+        _sent(
+            "status",
+            JOB_ID,
+            status_code=429,
+            json_data={
+                "type": "client_error",
+                "errors": [
+                    {
+                        "code": "queue_full",
+                        "detail": "too many jobs waiting",
+                        "attr": None,
+                    }
+                ],
+            },
+        )
+    assert caught.value.code == "queue_full"
+    assert caught.value.status_code == 429
+
+
+def test_a_refusal_with_no_envelope_reads_as_no_code():
+    """A proxy's 502 carries no `errors[]`, so there is no code to report. `None`
+    rather than a guess: a caller branching on the value must be able to tell
+    "the server named a reason" from "something in front of it answered".
+    """
+    with pytest.raises(AgenticExtractError) as caught:
+        _sent("status", JOB_ID, status_code=502, text="bad gateway")
+    assert caught.value.code is None
+    assert caught.value.status_code == 502
+
+
+def test_a_document_that_cannot_be_opened_is_one_items_failure(tmp_path):
+    """`submit` opens the path, so a typo raises BEFORE any request. Uncaught it
+    came out of `pool.map` and discarded every entry -- including submits that
+    had already run and were already billed, whose job ids the caller then had no
+    way to poll or cancel.
+    """
+    good = tmp_path / "a.pdf"
+    good.write_bytes(b"%PDF-1.4")
+    client = _client()
+    submitted = []
+
+    def _submit(**kwargs):
+        submitted.append(kwargs["files"])
+        return {"job_id": kwargs["files"]}
+
+    real_submit = client.submit
+    client.submit = lambda **kw: (
+        real_submit(**kw) if "missing" in str(kw["files"]) else _submit(**kw)
+    )
+    results = client.bounded_submit(
+        [
+            {"extractors": ["kv"], "files": str(good)},
+            {"extractors": ["kv"], "files": str(tmp_path / "missing.pdf")},
+        ],
+        slots=1,
+    )
+    assert results[0] == {"job_id": str(good)}
+    assert "missing.pdf" in results[1]["error"]

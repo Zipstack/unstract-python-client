@@ -1578,12 +1578,10 @@ def _body_for(schema: str) -> tuple[dict, str]:
         # reason: on these statuses the execution's state is the answer, and any
         # reason is inside a file's own entry.
         return {"status": "ERROR", "message": [{"file": "a.pdf", "error": "boom"}]}, ""
-    # EXPLICIT, because the fall-through used to be this StatusResponse body.
-    # A spec that re-points a status at a shape with no branch here was then
-    # exercised as a status envelope and asserted to carry no reason -- the
-    # failure read as "the client lost the error" when the truth was "this table
-    # has not been told about the new shape". Measured: that is exactly how
-    # `DeploymentErrorResponse` arrived.
+    # EXPLICIT rather than falling through to the StatusResponse body above: an
+    # unknown shape tested as a status envelope is asserted to carry no reason,
+    # so the failure reads as "the client lost the error" when the truth is
+    # "this table has not been told about the new shape".
     raise AssertionError(
         f"no body shape is defined for the {schema!r} component; add a branch "
         f"above rather than letting it be tested as a status envelope"
@@ -1616,17 +1614,8 @@ def test_every_error_status_the_spec_declares_is_reported(sample_file, operation
     errors = {code: schema for code, schema in declared.items() if code != 200}
     assert set(errors) == DECLARED_ERROR_STATUSES[operation], operation
     # MORE THAN ONE SHAPE is actually in play; a regression to a single one is
-    # a narrowing this would otherwise not notice.
-    #
-    # Written as a count rather than as `> {"ErrorResponse"}`, which is what it
-    # said until the spec upgrade that added the agentic operations. The
-    # deployment operations stopped referencing `ErrorResponse` in OSS #2334
-    # (Oct 2026) and now reference `DeploymentErrorResponse`, which carries
-    # `message.error` as well -- a change this repo's vendored spec was behind
-    # by two months and picked up with that upgrade. Naming a component here
-    # pinned the component rather than the property, and `ErrorResponse` still
-    # exists, so the old form would have gone on failing for a spec that is
-    # correct.
+    # a narrowing this would otherwise not notice. A count rather than a named
+    # component, which would pin the component instead of the property.
     assert len(set(errors.values())) > 1
 
     for status_code, schema in errors.items():
@@ -1697,14 +1686,10 @@ def test_the_custom_data_round_trip_is_documented_as_undeclared():
     declares the field, so nothing here pins the round trip and the docstring
     has to say so.
 
-    Scoped to the execute operation's own response schemas, transitively. It
-    used to assert that no schema in the spec but `ExecuteRequest` carried the
-    field, which was true when `structure_file` was the only thing in the spec
-    that took `custom_data`, and stopped being true with the spec upgrade that
-    added the agentic operations: those DO declare it on their responses, so
-    the global form failed on a spec that is correct and the agentic client
-    correspondingly does not need the caveat. The second half pins that
-    difference rather than leaving it as the reason this test was loosened.
+    Scoped to the execute operation's own response schemas, transitively,
+    rather than to the whole spec: the agentic operations DO declare the field
+    on their responses, so their client needs no such caveat. The second half
+    pins that difference.
     """
     spec = json.loads(SPEC_PATH.read_text())
     schemas = spec["components"]["schemas"]

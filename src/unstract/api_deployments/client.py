@@ -42,6 +42,7 @@ from requests.exceptions import (
     MissingSchema,
     ProxyError,
     ReadTimeout,
+    RequestException,
     Timeout,
     TooManyRedirects,
 )
@@ -54,7 +55,6 @@ from tenacity import (
     wait_exponential_jitter,
 )
 from tenacity.wait import wait_base
-
 from unstract.api_deployments._sdk_docstudio import AuthenticatedClient
 from unstract.api_deployments._sdk_docstudio.api.agentic_extract import (
     agentic_extract_batch_status,
@@ -194,8 +194,40 @@ def _error_text(body: Any, response) -> str:
     return (response.text or "").strip()[:_ERROR_TEXT_LIMIT]
 
 
+def _error_code(body: Any) -> str | None:
+    """The machine-readable ``code`` a refusal carries, or ``None``.
+
+    The FIRST entry's, because the API's handler puts the refusal that stopped
+    the request first and `_error_text` joins the details in that same order.
+    Separate from `_error_text` because the two have different jobs: the text
+    is for a human reading a traceback, the code is what a caller branches on,
+    and a client that only kept the text forced them to match on prose.
+    """
+    if not isinstance(body, dict):
+        return None
+    errors = body.get("errors")
+    if not isinstance(errors, list):
+        return None
+    for item in errors:
+        if isinstance(item, dict) and isinstance(item.get("code"), str):
+            return item["code"] or None
+    return None
+
+
 class UnstractError(Exception):
-    """Base for every error the clients in this package raise."""
+    """Base for every error the clients in this package raise.
+
+    ``status_code`` and ``code`` are set by the reader that raised it, when the
+    refusal carried them -- ``None`` otherwise, including on an error raised
+    before any response (a bad argument, an unreachable host). Declared here so
+    a caller can read either without a `getattr` guard.
+    """
+
+    #: The HTTP status of the refusal, where one was received.
+    status_code: int | None = None
+    #: The API's own error code, e.g. ``queue_full``. `None` when the body
+    #: carried none -- a proxy's 502 has no envelope to read it from.
+    code: str | None = None
 
 
 class APIDeploymentError(UnstractError):
@@ -1095,19 +1127,35 @@ class PlatformKeyClient(_HttpxFacade):
         self._transport_client: AuthenticatedClient | None = None
         self._transport_lock = threading.Lock()
 
-    def _read_or_raise(self, response: httpx.Response, what: str) -> dict[str, Any]:
+    def _read_or_raise(
+        self, response: httpx.Response, what: str, *, empty_ok: bool = False
+    ) -> dict[str, Any]:
         """The JSON object of a 2xx, or an exception naming why it was refused.
 
         Read directly rather than through the generated model, which is built
         only for the statuses the spec declares and raises on any other body.
+
+        ``empty_ok`` admits a 204, whose contract is to carry NO body: without
+        it the bodyless success is read as an unreadable one and the caller is
+        told its request failed after the server has already carried it out.
+        Gated on the status rather than on the missing body, so a 200 whose
+        body did not parse still raises.
         """
         body = self._read_body(response)
         self.logger.debug("%s returned %d", what, response.status_code)
         if not 200 <= response.status_code < 300:
-            raise self._error_class(
+            # The status and the code ride ON the exception as well as in its
+            # message: a caller told to branch on `queue_full` rather than
+            # retry blind cannot do it by matching the prose.
+            error = self._error_class(
                 f"{what} failed with {response.status_code}: "
                 f"{_error_text(body, response)}"
             )
+            error.status_code = response.status_code
+            error.code = _error_code(body)
+            raise error
+        if empty_ok and response.status_code == 204:
+            return {}
         if body is None:
             self.logger.error(
                 "%s returned %d with a body that could not be read as JSON: %s",
@@ -1456,8 +1504,13 @@ class AgenticExtractClient(_HttpxFacade):
         # submit returns a bare job handle while a `files` submit returns a
         # BATCH handle -- so routing a one-document call through `files` would
         # change this method's documented return shape for the commonest case.
+        #
+        # NOT when `presigned_urls` are also sent: the server refuses `file`
+        # "combines with nothing", so one upload alongside a URL is a 400 at
+        # the door. That request IS a batch -- it carries two documents -- so
+        # `files` is both what the server accepts and the shape it answers in.
         body_files: dict[str, Any] = {}
-        if len(documents) == 1:
+        if len(documents) == 1 and not presigned_urls:
             body_files["file"] = self._as_file(documents[0])
         elif documents:
             body_files["files"] = [self._as_file(d) for d in documents]
@@ -1542,9 +1595,18 @@ class AgenticExtractClient(_HttpxFacade):
             ),
             shape,
         )
-        return self._read_or_raise(
-            self._request_with_retry(**kwargs), "agentic_extract_submit"
-        )
+        # The generated builder pins `boundary=+++`. A document containing
+        # those delimiter bytes would split into extra parts or truncate, so
+        # let the transport pick a random boundary -- `structure_file` drops
+        # the header for the same reason.
+        kwargs.get("headers", {}).pop("Content-Type", None)
+        # `structure_file`'s rule, for the same reason: a `timeout` above zero
+        # holds the request open while the extraction RUNS, so a 5xx may mean
+        # it ran and the response was lost, and a retry pays for every document
+        # a second time. Without a timeout the request only enqueues, so a 5xx
+        # means the enqueue failed and retrying cannot duplicate anything.
+        send = self._send if (timeout or 0) > 0 else self._request_with_retry
+        return self._read_or_raise(send(**kwargs), "agentic_extract_submit")
 
     def status(self, job_id: UUID | str) -> dict[str, Any]:
         """One job's current status, progress and timings.
@@ -1644,9 +1706,7 @@ class AgenticExtractClient(_HttpxFacade):
             for k, v in (("after", after), ("level", level), ("limit", limit))
             if v is not None
         }
-        kwargs = agentic_extract_logs._get_kwargs(
-            _as_uuid(job_id, "job_id"), **params
-        )
+        kwargs = agentic_extract_logs._get_kwargs(_as_uuid(job_id, "job_id"), **params)
         return self._read_or_raise(
             self._request_with_retry(**kwargs), "agentic_extract_logs"
         )
@@ -1672,11 +1732,16 @@ class AgenticExtractClient(_HttpxFacade):
             job_id (UUID | str): The job.
 
         Returns:
-            dict: The server's acknowledgement.
+            dict: Empty. The server answers 204 with no body; returning a dict
+                keeps this method's shape with the others, and an empty one is
+                the honest reading of a bodyless acknowledgement. The job row
+                survives, so its status endpoint keeps answering.
         """
         kwargs = agentic_extract_delete._get_kwargs(_as_uuid(job_id, "job_id"))
         return self._read_or_raise(
-            self._request_with_retry(**kwargs), "agentic_extract_delete"
+            self._request_with_retry(**kwargs),
+            "agentic_extract_delete",
+            empty_ok=True,
         )
 
     def wait_for(
@@ -1699,6 +1764,13 @@ class AgenticExtractClient(_HttpxFacade):
             max_wait (float | None): Give up after this long. Unset waits
                 indefinitely, which is reasonable because the server bounds a
                 job's own life (its queue wait and its execution timeout).
+
+                CHECKED BETWEEN READS, not during one. A status read that
+                stalls is bounded by ``transport_timeout`` (and by the retry
+                policy above it), which defaults to no limit -- so with that
+                unset the true bound is ``max_wait`` plus however long one read
+                takes, not ``max_wait``. Set ``transport_timeout`` on the
+                client if the overall wait has to be hard-bounded.
 
         Returns:
             dict: The final status document.
@@ -1744,12 +1816,15 @@ class AgenticExtractClient(_HttpxFacade):
     ) -> list[dict[str, Any]]:
         """Submit many requests through a bounded pool, in order.
 
-        **This bounds the REQUEST RATE, not the extraction concurrency.** The
-        server queues jobs past an organisation's concurrency limit and
-        dispatches them as slots free, so nothing here needs to chase a full
-        pool. What it protects is the per-key request rate limit (60/minute by
-        default), which submits do count against -- and which a thread per
-        document would walk straight into on a large batch. Status, result and
+        **This bounds SIMULTANEOUS submits, not the extraction concurrency and
+        not the request rate.** The server queues jobs past an organisation's
+        concurrency limit and dispatches them as slots free, so nothing here
+        needs to chase a full pool. What `slots` does is keep a large batch
+        from opening a connection per document; it REDUCES the request rate
+        without capping it, so fast replies can still cross the per-key limit
+        (60/minute by default) that submits count against. Catch that case
+        rather than assuming it away -- `key_rate_limit_exceeded` carries an
+        exact `Retry-After` and the retry policy honours it. Status, result and
         log reads are not rate-limited, so poll freely afterwards.
 
         **`slots` does not bound the QUEUE, and a long run can still be
@@ -1758,7 +1833,10 @@ class AgenticExtractClient(_HttpxFacade):
         `Retry-After`, because capacity frees as jobs finish rather than after
         a fixed interval. Those come back as `{"error": ...}` entries like any
         other refusal, so check for them and drain before submitting more
-        rather than reading a full return list as full acceptance.
+        rather than reading a full return list as full acceptance. A 429 here
+        is NOT always the request rate: the class docstring lists every code a
+        submit 429 carries and what each one asks you to do, and the refusal's
+        own `code` is on the exception this caught.
 
         Prefer ONE multi-document :meth:`submit` where you can: 32 documents in
         a single request is one submit against that limit, not 32. This is for
@@ -1790,6 +1868,22 @@ class AgenticExtractClient(_HttpxFacade):
                 # network, not one item's problem, and swallowing them would
                 # turn an unreachable host into 200 identical error dicts.
                 self.logger.warning("a submit in the pool was refused: %s", exc)
+                return {"error": str(exc)}
+            except OSError as exc:
+                # A path this item cannot open -- a typo, a directory, no read
+                # permission. `submit` opens it, so the error escapes BEFORE
+                # any request, and left uncaught it propagates out of
+                # `pool.map` and discards every entry: the accepted submits
+                # that already ran and are already billed included, with no
+                # job ids for the caller to poll or cancel. One item's
+                # unreadable file is per-item, exactly like a 400.
+                #
+                # `requests`'s own exceptions subclass `OSError`, so the rule
+                # above would be reversed by a bare `except OSError`. Re-raised
+                # here to keep it: an unreachable host is still the caller's.
+                if isinstance(exc, RequestException):
+                    raise
+                self.logger.warning("a submit in the pool could not be read: %s", exc)
                 return {"error": str(exc)}
 
         self.logger.debug(

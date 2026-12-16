@@ -8,6 +8,8 @@ from typing import Any, TypeVar, cast
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
 
+from ..types import UNSET, Unset
+
 T = TypeVar("T", bound="LogLine")
 
 
@@ -21,6 +23,8 @@ class LogLine:
         seq (int): Pass the highest `seq` you have seen back as `after`.
         stage (None | str):
         time (datetime.datetime):
+        extractor (str | Unset): Which extractor emitted this line. Present on a multi-extractor job, whose log
+            interleaves its extractors' lines and is otherwise impossible to attribute.
     """
 
     level: str
@@ -28,6 +32,7 @@ class LogLine:
     seq: int
     stage: None | str
     time: datetime.datetime
+    extractor: str | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -42,6 +47,8 @@ class LogLine:
 
         time = self.time.isoformat()
 
+        extractor = self.extractor
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -53,6 +60,8 @@ class LogLine:
                 "time": time,
             }
         )
+        if extractor is not UNSET:
+            field_dict["extractor"] = extractor
 
         return field_dict
 
@@ -74,12 +83,15 @@ class LogLine:
 
         time = datetime.datetime.fromisoformat(d.pop("time"))
 
+        extractor = d.pop("extractor", UNSET)
+
         log_line = cls(
             level=level,
             message=message,
             seq=seq,
             stage=stage,
             time=time,
+            extractor=extractor,
         )
 
         log_line.additional_properties = d

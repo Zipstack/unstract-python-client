@@ -15,8 +15,13 @@ T = TypeVar("T", bound="SubmitFailed")
 class SubmitFailed:
     """A single-document submit that was accepted and then could not be run.
 
-    The job row exists and is already terminal, so the id is the handle for
-    reading what happened rather than something to retry against.
+    The id is a handle for reading what happened, not something to retry
+    against -- but **only where a row was written**. A failure raised before
+    the row is saved (a presigned fetch refused, a document that failed the
+    extension, size or MIME gates) is reported in this shape with
+    `job_saved=False`, so `GET /{job_id}` for it answers 404. The `error`
+    field is the whole explanation in that case, which is why it is required
+    here rather than being a pointer to the row.
 
         Attributes:
             error (str):

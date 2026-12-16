@@ -20,7 +20,9 @@ from .error_type import ErrorType
 from .execute_request import ExecuteRequest
 from .execute_response import ExecuteResponse
 from .execution_message import ExecutionMessage
+from .extraction_priority_enum import ExtractionPriorityEnum
 from .extractor_progress import ExtractorProgress
+from .extractor_progress_adapters import ExtractorProgressAdapters
 from .extractor_progress_stages_item import ExtractorProgressStagesItem
 from .file_result import FileResult
 from .job_handle import JobHandle
@@ -30,6 +32,7 @@ from .logs_response import LogsResponse
 from .paginated_api_deployment_summary_list import PaginatedAPIDeploymentSummaryList
 from .platform_key_error import PlatformKeyError
 from .result_response import ResultResponse
+from .result_response_extractor_errors import ResultResponseExtractorErrors
 from .result_response_extractors import ResultResponseExtractors
 from .status_document import StatusDocument
 from .status_document_adapters import StatusDocumentAdapters
@@ -56,7 +59,9 @@ __all__ = (
     "ExecuteRequest",
     "ExecuteResponse",
     "ExecutionMessage",
+    "ExtractionPriorityEnum",
     "ExtractorProgress",
+    "ExtractorProgressAdapters",
     "ExtractorProgressStagesItem",
     "FileResult",
     "JobHandle",
@@ -66,6 +71,7 @@ __all__ = (
     "PaginatedAPIDeploymentSummaryList",
     "PlatformKeyError",
     "ResultResponse",
+    "ResultResponseExtractorErrors",
     "ResultResponseExtractors",
     "StatusDocument",
     "StatusDocumentAdapters",

@@ -9,6 +9,10 @@ from attrs import define as _attrs_define
 from attrs import field as _attrs_field
 
 from .. import types
+from ..models.extraction_priority_enum import (
+    ExtractionPriorityEnum,
+    check_extraction_priority_enum,
+)
 from ..types import UNSET, File, FileTypes, Unset
 
 T = TypeVar("T", bound="AgenticExtractSubmit")
@@ -18,9 +22,15 @@ T = TypeVar("T", bound="AgenticExtractSubmit")
 class AgenticExtractSubmit:
     """The documents to extract from, and the extractor to run over them.
 
-    Supply the documents as `file` (one), `files` (up to 32), or
-    `presigned_urls` (fetched from your own S3 bucket) -- `files` and
-    `presigned_urls` combine, and `file` combines with neither.
+    Supply the documents as `file` (one), `files`, or `presigned_urls` (fetched
+    from your own S3 bucket) -- `files` and `presigned_urls` combine, and `file`
+    combines with neither.
+
+    **At most 32 documents per request in total, counting `files` and
+    `presigned_urls` together.** The per-field `maxItems` below bounds each list
+    on its own; it cannot express the combined budget, which OpenAPI has no
+    keyword for, so 32 uploads plus 32 presigned URLs validates against this
+    schema and is refused with a 400. Size against the total, not the fields.
 
     `extractors` is a JSON array, sent either inline as a string or as its
     own file part.
@@ -28,6 +38,8 @@ class AgenticExtractSubmit:
         Attributes:
             extractors (str):
             custom_data (Any | Unset):
+            extraction_priority (ExtractionPriorityEnum | Unset): * `text` - text
+                * `image` - image Default: 'text'.
             file (File | Unset):
             files (list[File] | Unset):
             hitl_packet_id (str | Unset):  Default: ''.
@@ -43,6 +55,7 @@ class AgenticExtractSubmit:
 
     extractors: str
     custom_data: Any | Unset = UNSET
+    extraction_priority: ExtractionPriorityEnum | Unset = "text"
     file: File | Unset = UNSET
     files: list[File] | Unset = UNSET
     hitl_packet_id: str | Unset = ""
@@ -60,6 +73,10 @@ class AgenticExtractSubmit:
         extractors = self.extractors
 
         custom_data = self.custom_data
+
+        extraction_priority: str | Unset = UNSET
+        if not isinstance(self.extraction_priority, Unset):
+            extraction_priority = self.extraction_priority
 
         file: FileTypes | Unset = UNSET
         if not isinstance(self.file, Unset):
@@ -112,6 +129,8 @@ class AgenticExtractSubmit:
         )
         if custom_data is not UNSET:
             field_dict["custom_data"] = custom_data
+        if extraction_priority is not UNSET:
+            field_dict["extraction_priority"] = extraction_priority
         if file is not UNSET:
             field_dict["file"] = file
         if files is not UNSET:
@@ -147,6 +166,14 @@ class AgenticExtractSubmit:
         if not isinstance(self.custom_data, Unset):
             files.append(
                 ("custom_data", (None, str(self.custom_data).encode(), "text/plain"))
+            )
+
+        if not isinstance(self.extraction_priority, Unset):
+            files.append(
+                (
+                    "extraction_priority",
+                    (None, str(self.extraction_priority).encode(), "text/plain"),
+                )
             )
 
         if not isinstance(self.file, Unset):
@@ -231,6 +258,13 @@ class AgenticExtractSubmit:
 
         custom_data = d.pop("custom_data", UNSET)
 
+        _extraction_priority = d.pop("extraction_priority", UNSET)
+        extraction_priority: ExtractionPriorityEnum | Unset
+        if isinstance(_extraction_priority, Unset):
+            extraction_priority = UNSET
+        else:
+            extraction_priority = check_extraction_priority_enum(_extraction_priority)
+
         _file = d.pop("file", UNSET)
         file: File | Unset
         if isinstance(_file, Unset):
@@ -280,6 +314,7 @@ class AgenticExtractSubmit:
         agentic_extract_submit = cls(
             extractors=extractors,
             custom_data=custom_data,
+            extraction_priority=extraction_priority,
             file=file,
             files=files,
             hitl_packet_id=hitl_packet_id,

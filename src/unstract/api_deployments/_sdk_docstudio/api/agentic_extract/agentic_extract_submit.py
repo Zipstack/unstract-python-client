@@ -105,6 +105,11 @@ def _parse_response(
 
         return response_403
 
+    if response.status_code == 404:
+        response_404 = ErrorResponse.from_dict(response.json())
+
+        return response_404
+
     if response.status_code == 429:
         response_429 = ErrorResponse.from_dict(response.json())
 
@@ -218,9 +223,15 @@ def sync_detailed(
         body (AgenticExtractSubmit): The documents to extract from, and the extractor to run over
             them.
 
-            Supply the documents as `file` (one), `files` (up to 32), or
-            `presigned_urls` (fetched from your own S3 bucket) -- `files` and
-            `presigned_urls` combine, and `file` combines with neither.
+            Supply the documents as `file` (one), `files`, or `presigned_urls` (fetched
+            from your own S3 bucket) -- `files` and `presigned_urls` combine, and `file`
+            combines with neither.
+
+            **At most 32 documents per request in total, counting `files` and
+            `presigned_urls` together.** The per-field `maxItems` below bounds each list
+            on its own; it cannot express the combined budget, which OpenAPI has no
+            keyword for, so 32 uploads plus 32 presigned URLs validates against this
+            schema and is refused with a 400. Size against the total, not the fields.
 
             `extractors` is a JSON array, sent either inline as a string or as its
             own file part.
@@ -284,9 +295,15 @@ def sync(
         body (AgenticExtractSubmit): The documents to extract from, and the extractor to run over
             them.
 
-            Supply the documents as `file` (one), `files` (up to 32), or
-            `presigned_urls` (fetched from your own S3 bucket) -- `files` and
-            `presigned_urls` combine, and `file` combines with neither.
+            Supply the documents as `file` (one), `files`, or `presigned_urls` (fetched
+            from your own S3 bucket) -- `files` and `presigned_urls` combine, and `file`
+            combines with neither.
+
+            **At most 32 documents per request in total, counting `files` and
+            `presigned_urls` together.** The per-field `maxItems` below bounds each list
+            on its own; it cannot express the combined budget, which OpenAPI has no
+            keyword for, so 32 uploads plus 32 presigned URLs validates against this
+            schema and is refused with a 400. Size against the total, not the fields.
 
             `extractors` is a JSON array, sent either inline as a string or as its
             own file part.
@@ -344,9 +361,15 @@ async def asyncio_detailed(
         body (AgenticExtractSubmit): The documents to extract from, and the extractor to run over
             them.
 
-            Supply the documents as `file` (one), `files` (up to 32), or
-            `presigned_urls` (fetched from your own S3 bucket) -- `files` and
-            `presigned_urls` combine, and `file` combines with neither.
+            Supply the documents as `file` (one), `files`, or `presigned_urls` (fetched
+            from your own S3 bucket) -- `files` and `presigned_urls` combine, and `file`
+            combines with neither.
+
+            **At most 32 documents per request in total, counting `files` and
+            `presigned_urls` together.** The per-field `maxItems` below bounds each list
+            on its own; it cannot express the combined budget, which OpenAPI has no
+            keyword for, so 32 uploads plus 32 presigned URLs validates against this
+            schema and is refused with a 400. Size against the total, not the fields.
 
             `extractors` is a JSON array, sent either inline as a string or as its
             own file part.
@@ -408,9 +431,15 @@ async def asyncio(
         body (AgenticExtractSubmit): The documents to extract from, and the extractor to run over
             them.
 
-            Supply the documents as `file` (one), `files` (up to 32), or
-            `presigned_urls` (fetched from your own S3 bucket) -- `files` and
-            `presigned_urls` combine, and `file` combines with neither.
+            Supply the documents as `file` (one), `files`, or `presigned_urls` (fetched
+            from your own S3 bucket) -- `files` and `presigned_urls` combine, and `file`
+            combines with neither.
+
+            **At most 32 documents per request in total, counting `files` and
+            `presigned_urls` together.** The per-field `maxItems` below bounds each list
+            on its own; it cannot express the combined budget, which OpenAPI has no
+            keyword for, so 32 uploads plus 32 presigned URLs validates against this
+            schema and is refused with a 400. Size against the total, not the fields.
 
             `extractors` is a JSON array, sent either inline as a string or as its
             own file part.

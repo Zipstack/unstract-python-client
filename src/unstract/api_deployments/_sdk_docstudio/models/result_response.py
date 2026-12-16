@@ -10,6 +10,7 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 if TYPE_CHECKING:
+    from ..models.result_response_extractor_errors import ResultResponseExtractorErrors
     from ..models.result_response_extractors import ResultResponseExtractors
 
 
@@ -37,6 +38,9 @@ class ResultResponse:
             error (str | Unset):
             extraction_salvaged (bool | Unset): Present only when a failed job carried a completed, billed extraction
                 anyway.
+            extractor_errors (ResultResponseExtractorErrors | Unset): Which extractor failed, and why, keyed by extractor
+                name. Present on a multi-extractor job's FAILED body, where the job-level `error` cannot say which of them it
+                was.
             extractors (ResultResponseExtractors | Unset): The extraction, keyed by extractor name. Absent on a plain
                 failure or an ordinary cancel, where there is nothing to serve.
             hitl_push_decision (str | Unset):
@@ -52,6 +56,7 @@ class ResultResponse:
     custom_data: Any | Unset = UNSET
     error: str | Unset = UNSET
     extraction_salvaged: bool | Unset = UNSET
+    extractor_errors: ResultResponseExtractorErrors | Unset = UNSET
     extractors: ResultResponseExtractors | Unset = UNSET
     hitl_push_decision: str | Unset = UNSET
     hitl_pushed: bool | Unset = UNSET
@@ -70,6 +75,10 @@ class ResultResponse:
         error = self.error
 
         extraction_salvaged = self.extraction_salvaged
+
+        extractor_errors: dict[str, Any] | Unset = UNSET
+        if not isinstance(self.extractor_errors, Unset):
+            extractor_errors = self.extractor_errors.to_dict()
 
         extractors: dict[str, Any] | Unset = UNSET
         if not isinstance(self.extractors, Unset):
@@ -99,6 +108,8 @@ class ResultResponse:
             field_dict["error"] = error
         if extraction_salvaged is not UNSET:
             field_dict["extraction_salvaged"] = extraction_salvaged
+        if extractor_errors is not UNSET:
+            field_dict["extractor_errors"] = extractor_errors
         if extractors is not UNSET:
             field_dict["extractors"] = extractors
         if hitl_push_decision is not UNSET:
@@ -116,6 +127,9 @@ class ResultResponse:
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
+        from ..models.result_response_extractor_errors import (
+            ResultResponseExtractorErrors,
+        )
         from ..models.result_response_extractors import ResultResponseExtractors
 
         d = dict(src_dict)
@@ -128,6 +142,15 @@ class ResultResponse:
         error = d.pop("error", UNSET)
 
         extraction_salvaged = d.pop("extraction_salvaged", UNSET)
+
+        _extractor_errors = d.pop("extractor_errors", UNSET)
+        extractor_errors: ResultResponseExtractorErrors | Unset
+        if isinstance(_extractor_errors, Unset):
+            extractor_errors = UNSET
+        else:
+            extractor_errors = ResultResponseExtractorErrors.from_dict(
+                _extractor_errors
+            )
 
         _extractors = d.pop("extractors", UNSET)
         extractors: ResultResponseExtractors | Unset
@@ -152,6 +175,7 @@ class ResultResponse:
             custom_data=custom_data,
             error=error,
             extraction_salvaged=extraction_salvaged,
+            extractor_errors=extractor_errors,
             extractors=extractors,
             hitl_push_decision=hitl_push_decision,
             hitl_pushed=hitl_pushed,

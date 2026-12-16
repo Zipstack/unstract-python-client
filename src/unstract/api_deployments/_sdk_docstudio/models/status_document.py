@@ -28,8 +28,6 @@ class StatusDocument:
     See `docs/agent-kv-api.md` §4.
 
         Attributes:
-            adapters (StatusDocumentAdapters): The adapter this run spent, by role -- reported because you chose them and
-                are paying for them.
             completed_at (datetime.datetime | None):
             created_at (datetime.datetime | None):
             extractors (StatusDocumentExtractors): Keyed by extractor name.
@@ -40,6 +38,9 @@ class StatusDocument:
                 stuck job.
             started_at (datetime.datetime | None):
             status (str): Lower-case job status.
+            adapters (StatusDocumentAdapters | Unset): The adapter this run spent, by role -- reported because you chose
+                them and are paying for them. Omitted for a multi-extractor job, whose extractors may differ: see
+                `extractors[*].adapters`.
             custom_data (Any | Unset): Echoed back, and absent when you sent none.
             error (str | Unset): Present when failed.
             hitl_push_decision (str | Unset): Why the job was or was not pushed for review. **Read the text, not which
@@ -50,7 +51,6 @@ class StatusDocument:
             hitl_queue_name (str | Unset): The review queue that governed this job.
     """
 
-    adapters: StatusDocumentAdapters
     completed_at: datetime.datetime | None
     created_at: datetime.datetime | None
     extractors: StatusDocumentExtractors
@@ -59,6 +59,7 @@ class StatusDocument:
     queued: bool
     started_at: datetime.datetime | None
     status: str
+    adapters: StatusDocumentAdapters | Unset = UNSET
     custom_data: Any | Unset = UNSET
     error: str | Unset = UNSET
     hitl_push_decision: str | Unset = UNSET
@@ -68,8 +69,6 @@ class StatusDocument:
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        adapters = self.adapters.to_dict()
-
         completed_at: None | str
         if isinstance(self.completed_at, datetime.datetime):
             completed_at = self.completed_at.isoformat()
@@ -99,6 +98,10 @@ class StatusDocument:
 
         status = self.status
 
+        adapters: dict[str, Any] | Unset = UNSET
+        if not isinstance(self.adapters, Unset):
+            adapters = self.adapters.to_dict()
+
         custom_data = self.custom_data
 
         error = self.error
@@ -115,7 +118,6 @@ class StatusDocument:
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
-                "adapters": adapters,
                 "completed_at": completed_at,
                 "created_at": created_at,
                 "extractors": extractors,
@@ -126,6 +128,8 @@ class StatusDocument:
                 "status": status,
             }
         )
+        if adapters is not UNSET:
+            field_dict["adapters"] = adapters
         if custom_data is not UNSET:
             field_dict["custom_data"] = custom_data
         if error is not UNSET:
@@ -147,7 +151,6 @@ class StatusDocument:
         from ..models.status_document_extractors import StatusDocumentExtractors
 
         d = dict(src_dict)
-        adapters = StatusDocumentAdapters.from_dict(d.pop("adapters"))
 
         def _parse_completed_at(data: object) -> datetime.datetime | None:
             if data is None:
@@ -209,6 +212,13 @@ class StatusDocument:
 
         status = d.pop("status")
 
+        _adapters = d.pop("adapters", UNSET)
+        adapters: StatusDocumentAdapters | Unset
+        if isinstance(_adapters, Unset):
+            adapters = UNSET
+        else:
+            adapters = StatusDocumentAdapters.from_dict(_adapters)
+
         custom_data = d.pop("custom_data", UNSET)
 
         error = d.pop("error", UNSET)
@@ -222,7 +232,6 @@ class StatusDocument:
         hitl_queue_name = d.pop("hitl_queue_name", UNSET)
 
         status_document = cls(
-            adapters=adapters,
             completed_at=completed_at,
             created_at=created_at,
             extractors=extractors,
@@ -231,6 +240,7 @@ class StatusDocument:
             queued=queued,
             started_at=started_at,
             status=status,
+            adapters=adapters,
             custom_data=custom_data,
             error=error,
             hitl_push_decision=hitl_push_decision,

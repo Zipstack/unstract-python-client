@@ -21,8 +21,8 @@
 # both this script and the drift gate report clean either way.
 #
 #   SPEC_SOURCE: Zipstack/unstract specs/docstudio-oss.json
-#                @ 73e5fd2118b4f07ce34dc41a9b3b96fe97add8ad
-#                sha256 73a365791c8b5dc5bd0d07a1292fcc58d8146dcc20abc9c21b9d7d8cb79049c4
+#                @ 99eaa7e10d877c74c2a5bdfe2742d8fd639d6142
+#                sha256 d7d773bd52a6afc1f83e70139e71fb46b4ecdcc8ad5496c82f6b60b70accc6c5
 #
 # THAT REVISION IS A BRANCH HEAD, NOT A MERGE COMMIT. It is the head of
 # `UN-4739-agentic-extract-parity` in Zipstack/unstract, which is where the

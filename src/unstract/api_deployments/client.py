@@ -1385,6 +1385,7 @@ class AgenticExtractClient(_HttpxFacade):
         files: Any = None,
         presigned_urls: list[str] | None = None,
         custom_data: Any = None,
+        extraction_priority: str | None = None,
         hitl_queue_name: str | None = None,
         hitl_packet_id: str | None = None,
         hitl_rules: Any = None,
@@ -1410,6 +1411,10 @@ class AgenticExtractClient(_HttpxFacade):
                 fetches the documents from, instead of uploading them.
             custom_data: A JSON object echoed back on the result and shown to a
                 reviewer. JSON-encoded for you.
+            extraction_priority (str | None): ``"text"`` or ``"image"``. Left
+                unset, nothing is sent and the server's own default (``text``)
+                stands -- so a later change to that default reaches callers of
+                this client instead of being pinned here.
             hitl_queue_name (str | None): Push the completed extraction to this
                 human-review queue.
             hitl_packet_id (str | None): Put it in this review PACKET instead.
@@ -1473,6 +1478,9 @@ class AgenticExtractClient(_HttpxFacade):
             name: UNSET
             for name in (
                 "custom_data",
+                # `default: "text"` in the spec, so it materialises into a real
+                # multipart part like the four below rather than staying absent.
+                "extraction_priority",
                 "hitl_packet_id",
                 "hitl_queue_name",
                 "hitl_rules",
@@ -1501,6 +1509,7 @@ class AgenticExtractClient(_HttpxFacade):
             if value is not None:
                 body[name] = value if isinstance(value, str) else json.dumps(value)
         for name, value in (
+            ("extraction_priority", extraction_priority),
             ("hitl_queue_name", hitl_queue_name),
             ("hitl_packet_id", hitl_packet_id),
             ("page_start", page_start),

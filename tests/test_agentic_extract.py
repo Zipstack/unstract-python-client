@@ -143,12 +143,29 @@ def test_an_unset_optional_is_not_sent(tmp_path):
     assert "hitl_queue_name" not in _parts(captured)
     assert "hitl_packet_id" not in _parts(captured)
     assert "custom_data" not in _parts(captured)
-    # `page_start` and `timeout` are materialised by the model too, and are
-    # omitted by the same rule -- asserted because they are harmless (they equal
-    # the server's own defaults), so nothing else would notice them coming back.
+    # `page_start`, `timeout` and `extraction_priority` are materialised by the
+    # model too, and are omitted by the same rule -- asserted because they are
+    # harmless (they equal the server's own defaults), so nothing else would
+    # notice them coming back.
     assert "page_start" not in _parts(captured)
     assert "timeout" not in _parts(captured)
+    assert "extraction_priority" not in _parts(captured)
     assert _parts(captured) == ["extractors", "file"]
+
+
+def test_the_extraction_priority_is_sent_only_when_the_caller_sets_it(tmp_path):
+    """New in the spec with `default: "text"`, so it materialises like the rest.
+
+    Sending the server's own default on every submit pins it: a later change to
+    what `text` means, or to which priority is default, would never reach a
+    caller of this client. The sibling above asserts the unset half.
+    """
+    document = tmp_path / "a.pdf"
+    document.write_bytes(b"%PDF-1.4")
+    captured, _ = _sent(
+        "submit", ["kv"], files=str(document), extraction_priority="image"
+    )
+    assert _part(captured, "extraction_priority") == "image"
 
 
 def test_a_set_optional_is_sent(tmp_path):

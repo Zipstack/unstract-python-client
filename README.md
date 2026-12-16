@@ -195,6 +195,13 @@ Pass `webhook_url` to be called on completion instead of polling.
 `include_extracted_text` defaults to off — it is the largest field a result
 carries.
 
+### Extraction priority
+
+`extraction_priority` is `"text"` or `"image"`. Left unset nothing is sent and
+the server's default applies, which is what you want unless a document's text
+layer is wrong — a scan with a bad OCR layer underneath it is the case for
+`"image"`.
+
 ### Human review
 
 `hitl_queue_name` pushes the completed extraction to a review queue, and

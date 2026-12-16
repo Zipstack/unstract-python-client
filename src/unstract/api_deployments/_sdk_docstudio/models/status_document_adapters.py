@@ -12,7 +12,10 @@ T = TypeVar("T", bound="StatusDocumentAdapters")
 
 @_attrs_define
 class StatusDocumentAdapters:
-    """The adapter this run spent, by role -- reported because you chose them and are paying for them."""
+    """The adapter this run spent, by role -- reported because you chose them and are paying for them. Omitted for a multi-
+    extractor job, whose extractors may differ: see `extractors[*].adapters`.
+
+    """
 
     additional_properties: dict[str, str] = _attrs_field(init=False, factory=dict)
 

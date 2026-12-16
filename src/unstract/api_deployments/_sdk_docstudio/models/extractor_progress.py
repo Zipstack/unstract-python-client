@@ -7,7 +7,10 @@ from typing import TYPE_CHECKING, Any, TypeVar, cast
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
 
+from ..types import UNSET, Unset
+
 if TYPE_CHECKING:
+    from ..models.extractor_progress_adapters import ExtractorProgressAdapters
     from ..models.extractor_progress_stages_item import ExtractorProgressStagesItem
 
 
@@ -25,10 +28,19 @@ class ExtractorProgress:
         Attributes:
             stage (None | str): The stage currently running, or the last one.
             stages (list[ExtractorProgressStagesItem]):
+            adapters (ExtractorProgressAdapters | Unset): The adapters this extractor spent, by role. Per extractor rather
+                than per job: a multi-extractor job's language models may differ between its extractors, so there is no top-
+                level `adapters` on its status document and this is where the information lives.
+            error (str | Unset): Present only when this extractor failed. The job-level `error` says the job failed; this
+                says which extractor did.
+            status (str | Unset): Lower-case status of THIS extractor.
     """
 
     stage: None | str
     stages: list[ExtractorProgressStagesItem]
+    adapters: ExtractorProgressAdapters | Unset = UNSET
+    error: str | Unset = UNSET
+    status: str | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -40,6 +52,14 @@ class ExtractorProgress:
             stages_item = stages_item_data.to_dict()
             stages.append(stages_item)
 
+        adapters: dict[str, Any] | Unset = UNSET
+        if not isinstance(self.adapters, Unset):
+            adapters = self.adapters.to_dict()
+
+        error = self.error
+
+        status = self.status
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -48,11 +68,18 @@ class ExtractorProgress:
                 "stages": stages,
             }
         )
+        if adapters is not UNSET:
+            field_dict["adapters"] = adapters
+        if error is not UNSET:
+            field_dict["error"] = error
+        if status is not UNSET:
+            field_dict["status"] = status
 
         return field_dict
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
+        from ..models.extractor_progress_adapters import ExtractorProgressAdapters
         from ..models.extractor_progress_stages_item import ExtractorProgressStagesItem
 
         d = dict(src_dict)
@@ -71,9 +98,23 @@ class ExtractorProgress:
 
             stages.append(stages_item)
 
+        _adapters = d.pop("adapters", UNSET)
+        adapters: ExtractorProgressAdapters | Unset
+        if isinstance(_adapters, Unset):
+            adapters = UNSET
+        else:
+            adapters = ExtractorProgressAdapters.from_dict(_adapters)
+
+        error = d.pop("error", UNSET)
+
+        status = d.pop("status", UNSET)
+
         extractor_progress = cls(
             stage=stage,
             stages=stages,
+            adapters=adapters,
+            error=error,
+            status=status,
         )
 
         extractor_progress.additional_properties = d

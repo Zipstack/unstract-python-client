@@ -1618,10 +1618,8 @@ class AgenticExtractClient(_HttpxFacade):
         # a second time. Without a timeout the request only enqueues, so a 5xx
         # means the enqueue failed and retrying cannot duplicate anything.
         #
-        # A 429 is retried EITHER WAY. It is the server saying it refused the
-        # request, so there is no extraction to pay for twice -- and dropping
-        # it withdrew, from the inline form only, the `Retry-After` wait this
-        # client's own 429 handling promises.
+        # A 429 is retried EITHER WAY: it is the server saying it refused the
+        # request, so there is no extraction to pay for twice.
         return self._read_or_raise(
             self._request_with_retry(refusals_only=(timeout or 0) > 0, **kwargs),
             "agentic_extract_submit",

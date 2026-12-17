@@ -720,10 +720,8 @@ def test_a_document_that_cannot_be_opened_is_one_items_failure(tmp_path):
 
 
 def test_a_sync_submit_is_still_retried_after_a_refusal(tmp_path):
-    """The rule is about UNCERTAINTY, not about the inline form. A 429 is the
-    server saying it did not accept the request, so there is no extraction to
-    pay for twice -- and refusing to retry it withdrew, from this form only, the
-    `Retry-After` wait the client's own 429 handling promises the caller.
+    """The rule is about UNCERTAINTY, not about the inline form: a 429 says the
+    request was not accepted, so there is no extraction to pay for twice.
     """
     doc = tmp_path / "a.pdf"
     doc.write_bytes(b"%PDF-1.4")

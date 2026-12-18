@@ -21,14 +21,11 @@
 # both this script and the drift gate report clean either way.
 #
 #   SPEC_SOURCE: Zipstack/unstract specs/docstudio-oss.json
-#                @ 99eaa7e10d877c74c2a5bdfe2742d8fd639d6142
-#                sha256 d7d773bd52a6afc1f83e70139e71fb46b4ecdcc8ad5496c82f6b60b70accc6c5
+#                @ 50f900008d10d6f76751a27a1e130075908237c6
+#                sha256 800a179beba7e31bd5b0eac6dcd74752469a18f2968969e05403c4e7e773023d
 #
-# THAT REVISION IS A BRANCH HEAD, NOT A MERGE COMMIT. It is the head of
-# `UN-4739-agentic-extract-parity` in Zipstack/unstract, which is where the
-# seven agentic-extract operations in this spec come from. Re-point it at the merge
-# SHA before this PR lands, or the recorded provenance names a commit that may
-# never reach `main`.
+# That revision is the squash-merge of Zipstack/unstract#2623 onto `main`, which
+# is where the seven agentic-extract operations in this spec come from.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

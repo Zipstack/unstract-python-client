@@ -21,8 +21,11 @@
 # both this script and the drift gate report clean either way.
 #
 #   SPEC_SOURCE: Zipstack/unstract specs/docstudio-oss.json
-#                @ 3851a5866e92c2607b4a7323f5618a6a21c7ae8b
-#                sha256 c0de3a14254600f436483561ebb737feac4023fdef2fd46d6abf15dcd2182ad9
+#                @ 50f900008d10d6f76751a27a1e130075908237c6
+#                sha256 800a179beba7e31bd5b0eac6dcd74752469a18f2968969e05403c4e7e773023d
+#
+# That revision is the squash-merge of Zipstack/unstract#2623 onto `main`, which
+# is where the seven agentic-extract operations in this spec come from.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

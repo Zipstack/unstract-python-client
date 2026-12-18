@@ -3,6 +3,8 @@ platform.
 
 Classes:
     APIDeploymentsClient: A class to invoke APIs deployed on the Unstract platform.
+    AgenticExtractClient: A class to run the Agentic Extraction API -- submit
+        documents against a key-value schema, poll, and read results.
     PlatformKeyClient: A class to read the account a platform API key belongs to
         and the deployments in it.
     UnstractError: Base of the exceptions both clients raise, aliased as
@@ -40,6 +42,7 @@ from requests.exceptions import (
     MissingSchema,
     ProxyError,
     ReadTimeout,
+    RequestException,
     Timeout,
     TooManyRedirects,
 )
@@ -54,13 +57,25 @@ from tenacity import (
 from tenacity.wait import wait_base
 
 from unstract.api_deployments._sdk_docstudio import AuthenticatedClient
+from unstract.api_deployments._sdk_docstudio.api.agentic_extract import (
+    agentic_extract_batch_status,
+    agentic_extract_cancel,
+    agentic_extract_delete,
+    agentic_extract_logs,
+    agentic_extract_result,
+    agentic_extract_status,
+    agentic_extract_submit,
+)
 from unstract.api_deployments._sdk_docstudio.api.deployment import (
     execute,
     list_deployments,
     status,
 )
 from unstract.api_deployments._sdk_docstudio.api.identity import whoami
-from unstract.api_deployments._sdk_docstudio.models import ExecuteRequest
+from unstract.api_deployments._sdk_docstudio.models import (
+    AgenticExtractSubmit,
+    ExecuteRequest,
+)
 from unstract.api_deployments._sdk_docstudio.types import UNSET, File, Unset
 from unstract.api_deployments.utils import UnstractUtils
 
@@ -180,8 +195,40 @@ def _error_text(body: Any, response) -> str:
     return (response.text or "").strip()[:_ERROR_TEXT_LIMIT]
 
 
+def _error_code(body: Any) -> str | None:
+    """The machine-readable ``code`` a refusal carries, or ``None``.
+
+    The FIRST entry's, because the API's handler puts the refusal that stopped
+    the request first and `_error_text` joins the details in that same order.
+    Separate from `_error_text` because the two have different jobs: the text
+    is for a human reading a traceback, the code is what a caller branches on,
+    and a client that only kept the text forced them to match on prose.
+    """
+    if not isinstance(body, dict):
+        return None
+    errors = body.get("errors")
+    if not isinstance(errors, list):
+        return None
+    for item in errors:
+        if isinstance(item, dict) and isinstance(item.get("code"), str):
+            return item["code"] or None
+    return None
+
+
 class UnstractError(Exception):
-    """Base for every error the clients in this package raise."""
+    """Base for every error the clients in this package raise.
+
+    ``status_code`` and ``code`` are set by the reader that raised it, when the
+    refusal carried them -- ``None`` otherwise, including on an error raised
+    before any response (a bad argument, an unreachable host). Declared here so
+    a caller can read either without a `getattr` guard.
+    """
+
+    #: The HTTP status of the refusal, where one was received.
+    status_code: int | None = None
+    #: The API's own error code, e.g. ``queue_full``. `None` when the body
+    #: carried none -- a proxy's 502 has no envelope to read it from.
+    code: str | None = None
 
 
 class APIDeploymentError(UnstractError):
@@ -190,6 +237,36 @@ class APIDeploymentError(UnstractError):
 
 class PlatformClientError(UnstractError):
     """Raised by :class:`PlatformKeyClient`."""
+
+
+class AgenticExtractError(UnstractError):
+    """Raised by :class:`AgenticExtractClient`."""
+
+
+class AgenticExtractQueueTimeout(AgenticExtractError):
+    """A job was failed by the server after waiting too long for a free slot.
+
+    Distinct from the base error because the response to it is different:
+    nothing about the request was wrong, the organisation's concurrency limit
+    was saturated for longer than the server's queue bound, and resubmitting
+    later is the remedy. A caller retrying every `AgenticExtractError` the same
+    way would retry a 400 forever and give up on this one.
+    """
+
+
+def _as_uuid(value: UUID | str, what: str) -> UUID:
+    """A job or batch id as the generated builder's path converter wants it.
+
+    The builder calls `quote(str(value))`, so a plain string would reach the
+    URL unvalidated and a typo would arrive at the server as a 404 rather than
+    as a local error naming the argument.
+    """
+    if isinstance(value, UUID):
+        return value
+    try:
+        return UUID(str(value))
+    except (TypeError, ValueError) as exc:
+        raise AgenticExtractError(f"{what} is not a UUID: {value!r}") from exc
 
 
 #: The name this exception shipped under. Aliased to the base, not a leaf, so
@@ -368,7 +445,9 @@ class _HttpxFacade:
                 if hasattr(file_obj[1], "seek"):
                     file_obj[1].seek(0)
 
-    def _request_with_retry(self, method: str, url: str, **kwargs) -> httpx.Response:
+    def _request_with_retry(
+        self, method: str, url: str, *, refusals_only: bool = False, **kwargs
+    ) -> httpx.Response:
         """Makes an HTTP request with exponential backoff retry logic.
 
         Uses ``tenacity`` with additive jitter and Retry-After support.
@@ -376,6 +455,11 @@ class _HttpxFacade:
         Args:
             method (str): The HTTP method (e.g., "GET", "POST").
             url (str): The request URL.
+            refusals_only (bool): Retry ONLY a 429, and no transport failure.
+                For a request that may have been carried out: a 429 is the
+                server saying it did not accept the request, so replaying it
+                cannot duplicate anything, while a 5xx or a dropped connection
+                leaves that unknown and a retry can pay for the work twice.
             **kwargs: Additional keyword arguments passed to the transport.
 
         Returns:
@@ -446,8 +530,12 @@ class _HttpxFacade:
                 jitter=self.jitter,
             ),
             retry=(
-                retry_if_result(lambda r: self._is_retryable_status(r.status_code))
-                | retry_if_exception_type((ConnectionError, Timeout))
+                retry_if_result(lambda r: r.status_code == 429)
+                if refusals_only
+                else (
+                    retry_if_result(lambda r: self._is_retryable_status(r.status_code))
+                    | retry_if_exception_type((ConnectionError, Timeout))
+                )
             ),
             before_sleep=_before_sleep,
             retry_error_callback=_retry_error_callback,
@@ -1051,19 +1139,35 @@ class PlatformKeyClient(_HttpxFacade):
         self._transport_client: AuthenticatedClient | None = None
         self._transport_lock = threading.Lock()
 
-    def _read_or_raise(self, response: httpx.Response, what: str) -> dict[str, Any]:
+    def _read_or_raise(
+        self, response: httpx.Response, what: str, *, empty_ok: bool = False
+    ) -> dict[str, Any]:
         """The JSON object of a 2xx, or an exception naming why it was refused.
 
         Read directly rather than through the generated model, which is built
         only for the statuses the spec declares and raises on any other body.
+
+        ``empty_ok`` admits a 204, whose contract is to carry NO body: without
+        it the bodyless success is read as an unreadable one and the caller is
+        told its request failed after the server has already carried it out.
+        Gated on the status rather than on the missing body, so a 200 whose
+        body did not parse still raises.
         """
         body = self._read_body(response)
         self.logger.debug("%s returned %d", what, response.status_code)
         if not 200 <= response.status_code < 300:
-            raise self._error_class(
+            # The status and the code ride ON the exception as well as in its
+            # message: a caller told to branch on `queue_full` rather than
+            # retry blind cannot do it by matching the prose.
+            error = self._error_class(
                 f"{what} failed with {response.status_code}: "
                 f"{_error_text(body, response)}"
             )
+            error.status_code = response.status_code
+            error.code = _error_code(body)
+            raise error
+        if empty_ok and response.status_code == 204:
+            return {}
         if body is None:
             self.logger.error(
                 "%s returned %d with a body that could not be read as JSON: %s",
@@ -1146,3 +1250,664 @@ class PlatformKeyClient(_HttpxFacade):
         )
         response = self._request_with_retry(**request_kwargs)
         return self._read_or_raise(response, "list_deployments")
+
+
+#: The server's error text for a job it failed after it waited past
+#: `AGENT_KV_MAX_QUEUE_WAIT_SECONDS`. Matched rather than inferred from the
+#: status, because `FAILED` covers every other reason a job can end badly and a
+#: caller needs to tell "resubmit later" from "the request was wrong".
+#:
+#: A STRING MATCH IS FRAGILE, and it is here because the wire carries nothing
+#: better: the result's `error` is free text and there is no machine-readable
+#: code on a failed job. If the server grows one, read that instead. A reworded
+#: message degrades this to the base error, which is the safe direction -- a
+#: caller still sees the failure, just without the "retry later" hint.
+_QUEUE_TIMEOUT_ERROR = "waited too long for a free concurrency slot"
+
+#: Terminal statuses. A poll loop stops on any of these.
+AGENTIC_EXTRACT_TERMINAL_STATUSES = frozenset({"COMPLETED", "FAILED", "CANCELLED"})
+
+
+class AgenticExtractClient(_HttpxFacade):
+    """Run the Agentic Extraction API: submit documents, poll, read results.
+
+    A subclass of the shared facade rather than a free-standing class, and
+    rather than a method on `APIDeploymentsClient`, for the reason that split
+    already exists: this API takes an **Agent-KV key**, which is neither a
+    deployment key nor a platform key, and it addresses `/api/v1/agentic-extract`
+    rather than a deployment URL. Folding it in would give a class whose
+    required `api_url` means nothing to half its methods.
+
+    The transport, the retry policy and the translation of httpx failures into
+    the `requests` types callers catch are all inherited, so a caller already
+    handling those from the sibling clients gets identical behaviour here.
+
+    **Concurrency is the server's business now, not yours.** An organisation has
+    a limit on concurrently-extracting jobs; submits past it are accepted and
+    QUEUED (`PENDING`), then dispatched as slots free. So a batch does not need
+    the caller to chase a full pool.
+
+    A submit 429 carries `errors[0].code`, and the four values need different
+    responses -- read it rather than retrying blind:
+
+    * `key_rate_limit_exceeded` -- the per-key request rate (60/minute by
+      default). Carries an exact `Retry-After`; the retry policy honours it.
+    * `queue_full` -- the organisation is at its waiting-jobs bound. NO
+      `Retry-After`: capacity frees as jobs finish, so poll a job you already
+      hold instead of resubmitting.
+    * `limiter_unavailable` -- a limiter backend is unreachable and the request
+      was refused rather than run unmetered. A deployment problem, not yours.
+    * `org_` / `platform_concurrency_limit_exceeded` -- a ceiling is full AND
+      server-side queueing is disabled. Not sent in a default deployment.
+
+    Status, result and log reads are not rate-limited, so a poll loop is safe.
+    """
+
+    _error_class = AgenticExtractError
+
+    def __init__(
+        self,
+        base_url: str,
+        api_key: str | None = None,
+        *,
+        verify: bool = True,
+        transport_timeout: float | None = None,
+        logging_level: str = "INFO",
+        max_retries: int = 4,
+        initial_delay: float = 2.0,
+        max_delay: float = 60.0,
+        backoff_factor: float = 2.0,
+        jitter: float = 1.0,
+    ) -> None:
+        """
+        Args:
+            base_url (str): Scheme and host of the Unstract deployment, e.g.
+                ``https://us-central.unstract.com``. A path is ignored -- these
+                operations carry their own, which httpx resolves against the
+                origin -- and dropping a non-empty one is logged, because an
+                install served under a path prefix is unreachable this way.
+            api_key (str | None): Agent-KV API key. Falls back to
+                ``$UNSTRACT_AGENT_KV_KEY``.
+            verify (bool): Verify TLS certificates.
+            transport_timeout (float | None): Seconds before a stalled
+                connection is given up on. Unset means no bound. Set one well
+                above any ``timeout`` you pass to :meth:`submit`, which makes
+                the server hold the request open.
+            logging_level (str): Level for this client's logger.
+            max_retries (int): Maximum number of retry attempts for failed requests.
+            initial_delay (float): Initial delay in seconds before the first retry.
+            max_delay (float): Maximum delay in seconds between retries.
+            backoff_factor (float): Multiplier applied to delay for each retry.
+            jitter (float): Maximum additive jitter in seconds added to each delay.
+        """
+        # Its own logger, like the sibling clients': the module one is shared,
+        # so levelling it here would re-level a live instance of another client.
+        self.logger = logging.getLogger(f"{__name__}.AgenticExtractClient")
+        self.logger.setLevel(getattr(logging, logging_level.upper(), logging.INFO))
+
+        if api_key is None:
+            self.api_key = os.getenv("UNSTRACT_AGENT_KV_KEY", "")
+        else:
+            self.api_key = api_key
+        if not self.api_key.strip():
+            raise AgenticExtractError(
+                "An Agent-KV API key is required: pass api_key or set "
+                "$UNSTRACT_AGENT_KV_KEY."
+            )
+        self.logger.debug(
+            "Agent-KV key set to: " + UnstractUtils.redact_key(self.api_key)
+        )
+
+        parsed = urlparse(base_url)
+        if not parsed.scheme or not parsed.netloc:
+            raise AgenticExtractError(
+                f"base_url must include a scheme and host, got {base_url!r}."
+            )
+        if parsed.path.strip("/"):
+            self.logger.warning(
+                "Ignoring path %r on base_url: these operations carry their own. "
+                "An install served under a path prefix is not reachable this way.",
+                parsed.path,
+            )
+        self.base_url = parsed.scheme + "://" + parsed.netloc
+
+        self.verify = verify
+        self.transport_timeout = transport_timeout
+        self.max_retries = max_retries
+        self.initial_delay = initial_delay
+        self.max_delay = max_delay
+        self.backoff_factor = backoff_factor
+        self.jitter = jitter
+        # Required by `_HttpxFacade._transport`, which reads both off `self`.
+        self._transport_client: AuthenticatedClient | None = None
+        self._transport_lock = threading.Lock()
+
+    # `PlatformKeyClient`'s implementation verbatim, and it is duplicated
+    # rather than lifted into `_HttpxFacade` on purpose: `APIDeploymentsClient`
+    # has its own `_read_or_raise` with different semantics, so moving this to
+    # the base would change that class's behaviour as a side effect of adding
+    # this one.
+    _read_or_raise = PlatformKeyClient._read_or_raise
+
+    @staticmethod
+    def _only_requested(
+        request_kwargs: dict[str, Any], requested: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Drop query params the caller did not ask for.
+
+        The generated builders materialise their own declared defaults into the
+        query the same way the body model does -- `_get_kwargs` for result and
+        submit emit `include_metadata=True`, `include_metrics=True` and
+        `include_extracted_text=False` whether or not they were passed, because
+        the spec declares those defaults and the generator renders a declared
+        default as a value to send.
+
+        Sending them is harmless TODAY, since they equal what the server would
+        apply anyway. It is dropped regardless, for the reason the house rule
+        exists: a param the caller never set should not pin a server default
+        that may change, and `_EXECUTE_SEND_ONLY` above filters the sibling
+        client's query for the same reason.
+        """
+        params = request_kwargs.get("params")
+        if not isinstance(params, dict):
+            return request_kwargs
+        return {
+            **request_kwargs,
+            "params": {k: v for k, v in params.items() if k in requested},
+        }
+
+    @staticmethod
+    def _as_file(document: Any) -> File:
+        """One document, as the multipart part the transport wants.
+
+        Accepts a path (`str` or `os.PathLike`), an already-open binary
+        file-like, or a `File` the caller built itself. A path is OPENED HERE
+        and deliberately not closed: the handle has to outlive this call,
+        because the transport reads it while sending. Python closes it when the
+        request is done with it and the object is collected; a caller who wants
+        determinism opens the file themselves and keeps the handle.
+        """
+        if isinstance(document, File):
+            return document
+        if hasattr(document, "read"):
+            name = ntpath.basename(str(getattr(document, "name", "") or "document"))
+            return File(payload=document, file_name=name)
+        path = os.fspath(document)
+        # `ntpath.basename` rather than `os.path.basename`, matching
+        # `APIDeploymentsClient`: it strips a Windows separator on POSIX too,
+        # so a caller on Windows does not send `C:\docs\a.pdf` as the name.
+        return File(payload=open(path, "rb"), file_name=ntpath.basename(path))
+
+    def submit(
+        self,
+        extractors: list[str] | str,
+        *,
+        files: Any = None,
+        presigned_urls: list[str] | None = None,
+        custom_data: Any = None,
+        extraction_priority: str | None = None,
+        hitl_queue_name: str | None = None,
+        hitl_packet_id: str | None = None,
+        hitl_rules: Any = None,
+        page_start: int | None = None,
+        page_end: int | None = None,
+        tags: list[str] | None = None,
+        timeout: int | None = None,
+        webhook_url: str | None = None,
+        include_metadata: bool | None = None,
+        include_metrics: bool | None = None,
+        include_extracted_text: bool | None = None,
+    ) -> dict[str, Any]:
+        """Submit one or more documents for extraction.
+
+        Args:
+            extractors (list[str] | str): Which extractors to run, e.g.
+                ``["kv"]``. A list is JSON-encoded for you; a string is sent
+                as-is, so pass JSON if you pass a string.
+            files: The documents. One path, file-like or ``File``, or a list of
+                up to 32 of them. Combines with ``presigned_urls`` against the
+                same cap.
+            presigned_urls (list[str] | None): HTTPS presigned URLs the server
+                fetches the documents from, instead of uploading them.
+            custom_data: A JSON object echoed back on the result and shown to a
+                reviewer. JSON-encoded for you.
+            extraction_priority (str | None): ``"text"`` or ``"image"``. Left
+                unset, nothing is sent and the server's own default (``text``)
+                stands -- so a later change to that default reaches callers of
+                this client instead of being pinned here.
+            hitl_queue_name (str | None): Push the completed extraction to this
+                human-review queue.
+            hitl_packet_id (str | None): Put it in this review PACKET instead.
+                Takes precedence over the queue and over any rules, so a packet
+                push is unconditional -- and sending ``hitl_rules`` alongside it
+                is a 400.
+            hitl_rules: Which completed jobs to push. JSON-encoded for you.
+            page_start (int | None): First page to read, 1-based.
+            page_end (int | None): Last page to read.
+            tags (list[str] | None): Your own labels, echoed back.
+            timeout (int | None): Seconds to hold the request open waiting for
+                the result. ``0`` or unset returns a handle immediately. Keep
+                ``transport_timeout`` above this.
+            webhook_url (str | None): Called when the job finishes, instead of
+                polling.
+            include_metadata (bool | None): Keep the per-key audit trail in the
+                response. Defaults to true server-side.
+            include_metrics (bool | None): Keep the token and page figures.
+                Defaults to true server-side.
+            include_extracted_text (bool | None): Include the document's OCR
+                text. Defaults to false server-side -- it is the largest field
+                a result can carry.
+
+        Returns:
+            dict: For one document, the job handle (``job_id``, ``status``).
+                For several, a batch handle (``batch_id`` and a ``jobs`` list,
+                one entry per document). With a ``timeout`` that the job
+                finished inside, the result itself.
+
+        Raises:
+            AgenticExtractError: Any non-2xx, with the server's own message.
+        """
+        documents = [] if files is None else files
+        if not isinstance(documents, (list, tuple)):
+            documents = [documents]
+
+        # ONE `file` part for a single document, `files` for several. Both are
+        # accepted by the server and either would work, but a single-document
+        # submit returns a bare job handle while a `files` submit returns a
+        # BATCH handle -- so routing a one-document call through `files` would
+        # change this method's documented return shape for the commonest case.
+        #
+        # NOT when `presigned_urls` are also sent: the server refuses `file`
+        # "combines with nothing", so one upload alongside a URL is a 400 at
+        # the door. That request IS a batch -- it carries two documents -- so
+        # `files` is both what the server accepts and the shape it answers in.
+        body_files: dict[str, Any] = {}
+        if len(documents) == 1 and not presigned_urls:
+            body_files["file"] = self._as_file(documents[0])
+        elif documents:
+            body_files["files"] = [self._as_file(d) for d in documents]
+
+        # EVERY optional field is passed as UNSET unless the caller set one,
+        # and that is load-bearing rather than tidiness. The generated model
+        # materialises the spec's declared DEFAULTS into real multipart parts:
+        # `hitl_queue_name=""`, `hitl_packet_id=""`, `page_start=1` and
+        # `timeout=0` all go out on a bare `AgenticExtractSubmit(extractors=…)`.
+        # The server declares both HITL fields `allow_blank=False`, so an empty
+        # one is a 400 -- a submit built from the model's own defaults fails
+        # every time.
+        #
+        # UNSET must be passed EXPLICITLY. Leaving the keyword out selects the
+        # attrs default, which IS the materialised value, so "omit what the
+        # caller did not set" is not enough on its own.
+        body: dict[str, Any] = {
+            name: UNSET
+            for name in (
+                "custom_data",
+                # `default: "text"` in the spec, so it materialises into a real
+                # multipart part like the four below rather than staying absent.
+                "extraction_priority",
+                "hitl_packet_id",
+                "hitl_queue_name",
+                "hitl_rules",
+                "page_end",
+                "page_start",
+                "presigned_urls",
+                "tags",
+                "timeout",
+                "webhook_url",
+            )
+        }
+        body |= {
+            # A list is the ergonomic form and the wire wants a JSON string.
+            # `str(["kv"])` would send `['kv']`, which is not JSON.
+            "extractors": extractors
+            if isinstance(extractors, str)
+            else json.dumps(extractors),
+            **body_files,
+        }
+        # JSON-ENCODED HERE, not by the model. `to_multipart` sends these
+        # through `str()`, so a dict goes out as its Python repr --
+        # `{'a': 1}`, single quotes and all -- which the server cannot parse as
+        # JSON. The spec types them as free-form, so the generator has nothing
+        # better to do; this is the facade's job.
+        for name, value in (("custom_data", custom_data), ("hitl_rules", hitl_rules)):
+            if value is not None:
+                body[name] = value if isinstance(value, str) else json.dumps(value)
+        for name, value in (
+            ("extraction_priority", extraction_priority),
+            ("hitl_queue_name", hitl_queue_name),
+            ("hitl_packet_id", hitl_packet_id),
+            ("page_start", page_start),
+            ("page_end", page_end),
+            ("presigned_urls", presigned_urls),
+            ("tags", tags),
+            ("timeout", timeout),
+            ("webhook_url", webhook_url),
+        ):
+            if value is not None:
+                body[name] = value
+
+        shape = {
+            k: v
+            for k, v in (
+                ("include_metadata", include_metadata),
+                ("include_metrics", include_metrics),
+                ("include_extracted_text", include_extracted_text),
+            )
+            if v is not None
+        }
+        self.logger.debug(
+            "Submitting %d document(s) and %d presigned URL(s)",
+            len(documents),
+            len(presigned_urls or []),
+        )
+        kwargs = self._only_requested(
+            agentic_extract_submit._get_kwargs(
+                body=AgenticExtractSubmit(**body), **shape
+            ),
+            shape,
+        )
+        # The generated builder pins `boundary=+++`. A document containing
+        # those delimiter bytes would split into extra parts or truncate, so
+        # let the transport pick a random boundary -- `structure_file` drops
+        # the header for the same reason.
+        kwargs.get("headers", {}).pop("Content-Type", None)
+        # `structure_file`'s rule, for the same reason: a `timeout` above zero
+        # holds the request open while the extraction RUNS, so a 5xx may mean
+        # it ran and the response was lost, and a retry pays for every document
+        # a second time. Without a timeout the request only enqueues, so a 5xx
+        # means the enqueue failed and retrying cannot duplicate anything.
+        #
+        # A 429 is retried EITHER WAY: it is the server saying it refused the
+        # request, so there is no extraction to pay for twice.
+        return self._read_or_raise(
+            self._request_with_retry(refusals_only=(timeout or 0) > 0, **kwargs),
+            "agentic_extract_submit",
+        )
+
+    def status(self, job_id: UUID | str) -> dict[str, Any]:
+        """One job's current status, progress and timings.
+
+        Args:
+            job_id (UUID | str): The job.
+
+        Returns:
+            dict: ``status`` plus whatever the job has reached so far.
+        """
+        kwargs = agentic_extract_status._get_kwargs(_as_uuid(job_id, "job_id"))
+        return self._read_or_raise(
+            self._request_with_retry(**kwargs), "agentic_extract_status"
+        )
+
+    def batch_status(self, batch_id: UUID | str) -> dict[str, Any]:
+        """Every job in one batch, in one request.
+
+        Args:
+            batch_id (UUID | str): The ``batch_id`` a multi-document
+                :meth:`submit` returned.
+
+        Returns:
+            dict: ``batch_id`` and a ``jobs`` list, one entry per document.
+        """
+        kwargs = agentic_extract_batch_status._get_kwargs(
+            _as_uuid(batch_id, "batch_id")
+        )
+        return self._read_or_raise(
+            self._request_with_retry(**kwargs), "agentic_extract_batch_status"
+        )
+
+    def result(
+        self,
+        job_id: UUID | str,
+        *,
+        include_metadata: bool | None = None,
+        include_metrics: bool | None = None,
+        include_extracted_text: bool | None = None,
+    ) -> dict[str, Any]:
+        """A finished job's extraction.
+
+        The flags shape the RESPONSE, not the job, so the same job can be read
+        twice at two shapes and nothing about it changes.
+
+        Args:
+            job_id (UUID | str): The job.
+            include_metadata (bool | None): Keep the per-key audit trail.
+                Defaults to true server-side.
+            include_metrics (bool | None): Keep the token and page figures.
+                Defaults to true server-side.
+            include_extracted_text (bool | None): Include the document's OCR
+                text. Defaults to false server-side.
+
+        Returns:
+            dict: The extraction, as ``extractors.<name>``.
+        """
+        shape = {
+            k: v
+            for k, v in (
+                ("include_metadata", include_metadata),
+                ("include_metrics", include_metrics),
+                ("include_extracted_text", include_extracted_text),
+            )
+            if v is not None
+        }
+        kwargs = self._only_requested(
+            agentic_extract_result._get_kwargs(_as_uuid(job_id, "job_id"), **shape),
+            shape,
+        )
+        return self._read_or_raise(
+            self._request_with_retry(**kwargs), "agentic_extract_result"
+        )
+
+    def logs(
+        self,
+        job_id: UUID | str,
+        *,
+        after: int | None = None,
+        level: str | None = None,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """A job's log lines.
+
+        Args:
+            job_id (UUID | str): The job.
+            after (int | None): Return lines after this sequence number, so a
+                follower does not re-read what it has.
+            level (str | None): Minimum level, e.g. ``"WARNING"``.
+            limit (int | None): Most lines to return.
+
+        Returns:
+            dict: ``lines``, and the cursor to pass as ``after`` next time.
+        """
+        params = {
+            k: v
+            for k, v in (("after", after), ("level", level), ("limit", limit))
+            if v is not None
+        }
+        kwargs = agentic_extract_logs._get_kwargs(_as_uuid(job_id, "job_id"), **params)
+        return self._read_or_raise(
+            self._request_with_retry(**kwargs), "agentic_extract_logs"
+        )
+
+    def cancel(self, job_id: UUID | str) -> dict[str, Any]:
+        """Ask for a job to stop.
+
+        Args:
+            job_id (UUID | str): The job.
+
+        Returns:
+            dict: The job's status after the request.
+        """
+        kwargs = agentic_extract_cancel._get_kwargs(_as_uuid(job_id, "job_id"))
+        return self._read_or_raise(
+            self._request_with_retry(**kwargs), "agentic_extract_cancel"
+        )
+
+    def delete(self, job_id: UUID | str) -> dict[str, Any]:
+        """Delete a finished job and its stored files.
+
+        Args:
+            job_id (UUID | str): The job.
+
+        Returns:
+            dict: Empty. The server answers 204 with no body; returning a dict
+                keeps this method's shape with the others, and an empty one is
+                the honest reading of a bodyless acknowledgement. The job row
+                survives, so its status endpoint keeps answering.
+        """
+        kwargs = agentic_extract_delete._get_kwargs(_as_uuid(job_id, "job_id"))
+        return self._read_or_raise(
+            self._request_with_retry(**kwargs),
+            "agentic_extract_delete",
+            empty_ok=True,
+        )
+
+    def wait_for(
+        self,
+        job_id: UUID | str,
+        *,
+        poll_interval: float = 2.0,
+        max_wait: float | None = None,
+    ) -> dict[str, Any]:
+        """Poll one job until it reaches a terminal status, then return it.
+
+        Status reads are not rate-limited, so this loop is safe to run per job
+        and in parallel across a batch. It does NOT fetch the result -- call
+        :meth:`result` for that, with the shaping flags you want, which keeps
+        this method's cost independent of the result's size.
+
+        Args:
+            job_id (UUID | str): The job.
+            poll_interval (float): Seconds between status reads.
+            max_wait (float | None): Give up after this long. Unset waits
+                indefinitely, which is reasonable because the server bounds a
+                job's own life (its queue wait and its execution timeout).
+
+                CHECKED BETWEEN READS, not during one. A status read that
+                stalls is bounded by ``transport_timeout`` (and by the retry
+                policy above it), which defaults to no limit -- so with that
+                unset the true bound is ``max_wait`` plus however long one read
+                takes, not ``max_wait``. Set ``transport_timeout`` on the
+                client if the overall wait has to be hard-bounded.
+
+        Returns:
+            dict: The final status document.
+
+        Raises:
+            AgenticExtractQueueTimeout: The job was failed because it waited
+                past the server's queue bound. Nothing was wrong with the
+                request; resubmit when the organisation is quieter.
+            AgenticExtractError: ``max_wait`` elapsed, or a read was refused.
+        """
+        deadline = None if max_wait is None else time.monotonic() + max_wait
+        while True:
+            document = self.status(job_id)
+            state = str(document.get("status") or "").upper()
+            if state in AGENTIC_EXTRACT_TERMINAL_STATUSES:
+                if _QUEUE_TIMEOUT_ERROR in str(document.get("error") or "").lower():
+                    raise AgenticExtractQueueTimeout(
+                        f"job {job_id} was failed after waiting for a free "
+                        f"concurrency slot: {document.get('error')}"
+                    )
+                return document
+            if deadline is not None and time.monotonic() >= deadline:
+                # The JOB is still running -- only the wait ended. Said that
+                # way because a caller who reads this as "the job failed" will
+                # abandon work that is still being paid for and will finish.
+                raise AgenticExtractError(
+                    f"job {job_id} was still {state or 'unknown'} after "
+                    f"{max_wait}s; it is still running -- poll it again or use "
+                    f"a webhook_url"
+                )
+            # Clamped to what is left, so the last sleep does not overshoot the
+            # deadline by a whole interval.
+            remaining = poll_interval
+            if deadline is not None:
+                remaining = min(poll_interval, max(0.0, deadline - time.monotonic()))
+            time.sleep(remaining)
+
+    def bounded_submit(
+        self,
+        batches: list[dict[str, Any]],
+        *,
+        slots: int = 4,
+    ) -> list[dict[str, Any]]:
+        """Submit many requests through a bounded pool, in order.
+
+        **This bounds SIMULTANEOUS submits, not the extraction concurrency and
+        not the request rate.** The server queues jobs past an organisation's
+        concurrency limit and dispatches them as slots free, so nothing here
+        needs to chase a full pool. What `slots` does is keep a large batch
+        from opening a connection per document; it REDUCES the request rate
+        without capping it, so fast replies can still cross the per-key limit
+        (60/minute by default) that submits count against. Catch that case
+        rather than assuming it away -- `key_rate_limit_exceeded` carries an
+        exact `Retry-After` and the retry policy honours it. Status, result and
+        log reads are not rate-limited, so poll freely afterwards.
+
+        **`slots` does not bound the QUEUE, and a long run can still be
+        refused.** An organisation also has a bound on how many jobs may be
+        waiting at once; past it a submit is refused with `queue_full` and no
+        `Retry-After`, because capacity frees as jobs finish rather than after
+        a fixed interval. Those come back as `{"error": ...}` entries like any
+        other refusal, so check for them and drain before submitting more
+        rather than reading a full return list as full acceptance. A 429 here
+        is NOT always the request rate: the class docstring lists every code a
+        submit 429 carries and what each one asks you to do, and the refusal's
+        own `code` is on the exception this caught.
+
+        Prefer ONE multi-document :meth:`submit` where you can: 32 documents in
+        a single request is one submit against that limit, not 32. This is for
+        more documents than that, or for submits whose arguments differ.
+
+        Args:
+            batches (list[dict]): One kwargs dict per :meth:`submit` call.
+            slots (int): Submits in flight at once.
+
+        Returns:
+            list[dict]: One entry per input, in the SAME ORDER, each either the
+                submit's response or ``{"error": "..."}`` for one that was
+                refused. Nothing is raised: a batch of 200 must not lose 199
+                accepted submits because one was malformed, and the caller
+                cannot pair up results they cannot index.
+        """
+        if slots < 1:
+            raise AgenticExtractError(f"slots must be at least 1, got {slots}")
+
+        from concurrent.futures import ThreadPoolExecutor
+
+        def _one(kwargs: dict[str, Any]) -> dict[str, Any]:
+            try:
+                return self.submit(**kwargs)
+            except UnstractError as exc:
+                # Caught per item, so one bad request does not discard the
+                # accepted ones. The transport's own exceptions (the `requests`
+                # types) are deliberately NOT caught: those are the caller's
+                # network, not one item's problem, and swallowing them would
+                # turn an unreachable host into 200 identical error dicts.
+                self.logger.warning("a submit in the pool was refused: %s", exc)
+                return {"error": str(exc)}
+            except OSError as exc:
+                # A path this item cannot open -- a typo, a directory, no read
+                # permission. `submit` opens it, so the error escapes BEFORE
+                # any request, and left uncaught it propagates out of
+                # `pool.map` and discards every entry: the accepted submits
+                # that already ran and are already billed included, with no
+                # job ids for the caller to poll or cancel. One item's
+                # unreadable file is per-item, exactly like a 400.
+                #
+                # `requests`'s own exceptions subclass `OSError`, so the rule
+                # above would be reversed by a bare `except OSError`. Re-raised
+                # here to keep it: an unreachable host is still the caller's.
+                if isinstance(exc, RequestException):
+                    raise
+                self.logger.warning("a submit in the pool could not be read: %s", exc)
+                return {"error": str(exc)}
+
+        self.logger.debug(
+            "Submitting %d request(s) through %d slot(s)", len(batches), slots
+        )
+        # `map` rather than `as_completed`: the results are returned in input
+        # order, because a caller with 200 submits has no other way to pair a
+        # response with the document it came from.
+        with ThreadPoolExecutor(max_workers=slots) as pool:
+            return list(pool.map(_one, batches))

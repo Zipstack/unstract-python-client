@@ -763,3 +763,45 @@ def test_a_sync_submit_is_not_retried_after_a_dropped_connection(tmp_path):
         with pytest.raises(RequestsConnectionError):
             client.submit(["kv"], files=str(doc), timeout=30)
     assert len(calls) == 1, calls
+
+
+def test_malformed_batch_arguments_do_not_discard_accepted_jobs(tmp_path):
+    doc = tmp_path / "sample.pdf"
+    doc.write_bytes(b"%PDF-1.4")
+    client = _client()
+    valid = {"extractors": ["kv"], "files": str(doc)}
+    with patch.object(
+        AgenticExtractClient,
+        "_send",
+        side_effect=[
+            _response(202, {"job_id": "first", "status": "PENDING"}),
+            _response(202, {"job_id": "last", "status": "PENDING"}),
+        ],
+    ) as send:
+        results = client.bounded_submit(
+            [
+                valid,
+                {"files": str(doc)},  # Missing required extractors.
+                {**valid, "unknown_option": True},
+                valid,
+            ],
+            slots=1,
+        )
+
+    assert len(results) == 4
+    assert results[0]["job_id"] == "first"
+    assert "extractors" in results[1]["error"]
+    assert "unknown_option" in results[2]["error"]
+    assert results[3]["job_id"] == "last"
+    assert send.call_count == 2
+
+
+def test_internal_type_error_is_not_treated_as_bad_batch_arguments():
+    client = _client()
+
+    def broken_submit(**kwargs):
+        raise TypeError("internal error")
+
+    client.submit = broken_submit
+    with pytest.raises(TypeError, match="internal error"):
+        client.bounded_submit([{"extractors": ["kv"]}], slots=1)

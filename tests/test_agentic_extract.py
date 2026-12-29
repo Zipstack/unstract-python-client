@@ -490,6 +490,34 @@ def test_running_out_of_wait_says_the_job_is_still_running():
         client.wait_for(JOB_ID, poll_interval=0, max_wait=0)
 
 
+def test_wait_does_not_start_another_status_read_after_deadline(monkeypatch):
+    clock = [0.0]
+    sleeps = []
+    reads = []
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        clock[0] += seconds
+
+    def status(job_id):
+        reads.append(job_id)
+        # The additional response must not be read after max_wait elapsed.
+        return {"status": "EXECUTING" if len(reads) == 1 else "COMPLETED"}
+
+    client = _client()
+    monkeypatch.setattr(client, "status", status)
+    monkeypatch.setattr(
+        "unstract.api_deployments.client.time.monotonic", lambda: clock[0]
+    )
+    monkeypatch.setattr("unstract.api_deployments.client.time.sleep", sleep)
+
+    with pytest.raises(AgenticExtractError, match="still running"):
+        client.wait_for(JOB_ID, poll_interval=2, max_wait=1)
+
+    assert sleeps == [1.0]
+    assert reads == [JOB_ID]
+
+
 # --------------------------------------------------------------------------- #
 # bounded_submit
 # --------------------------------------------------------------------------- #

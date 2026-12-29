@@ -1866,16 +1866,30 @@ class AgenticExtractClient(_HttpxFacade):
         Returns:
             list[dict]: One entry per input, in the SAME ORDER, each either the
                 submit's response or ``{"error": "..."}`` for one that was
-                refused. Nothing is raised: a batch of 200 must not lose 199
-                accepted submits because one was malformed, and the caller
-                cannot pair up results they cannot index.
+                refused. Malformed argument dictionaries are also returned as
+                per-item errors, so one malformed item does not discard
+                accepted submits. Transport failures and unexpected internal
+                errors still propagate.
         """
         if slots < 1:
             raise AgenticExtractError(f"slots must be at least 1, got {slots}")
 
         from concurrent.futures import ThreadPoolExecutor
+        from inspect import signature
+
+        submit_signature = signature(self.submit)
 
         def _one(kwargs: dict[str, Any]) -> dict[str, Any]:
+            # Bind before calling so argument mistakes are per-item errors,
+            # without swallowing TypeErrors raised inside submit itself.
+            try:
+                submit_signature.bind(**kwargs)
+            except TypeError as exc:
+                self.logger.warning(
+                    "a submit in the pool has invalid arguments: %s", exc
+                )
+                return {"error": str(exc)}
+
             try:
                 return self.submit(**kwargs)
             except UnstractError as exc:

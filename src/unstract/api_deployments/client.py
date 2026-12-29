@@ -1799,8 +1799,8 @@ class AgenticExtractClient(_HttpxFacade):
             AgenticExtractError: ``max_wait`` elapsed, or a read was refused.
         """
         deadline = None if max_wait is None else time.monotonic() + max_wait
+        document = self.status(job_id)
         while True:
-            document = self.status(job_id)
             state = str(document.get("status") or "").upper()
             if state in AGENTIC_EXTRACT_TERMINAL_STATUSES:
                 if _QUEUE_TIMEOUT_ERROR in str(document.get("error") or "").lower():
@@ -1810,20 +1810,25 @@ class AgenticExtractClient(_HttpxFacade):
                     )
                 return document
             if deadline is not None and time.monotonic() >= deadline:
-                # The JOB is still running -- only the wait ended. Said that
-                # way because a caller who reads this as "the job failed" will
-                # abandon work that is still being paid for and will finish.
-                raise AgenticExtractError(
-                    f"job {job_id} was still {state or 'unknown'} after "
-                    f"{max_wait}s; it is still running -- poll it again or use "
-                    f"a webhook_url"
-                )
+                break
             # Clamped to what is left, so the last sleep does not overshoot the
             # deadline by a whole interval.
             remaining = poll_interval
             if deadline is not None:
                 remaining = min(poll_interval, max(0.0, deadline - time.monotonic()))
             time.sleep(remaining)
+            # Even a clamped sleep can reach the deadline. Do not start a
+            # new status read when its transport/retry time could run over it.
+            if deadline is not None and time.monotonic() >= deadline:
+                break
+            document = self.status(job_id)
+
+        # Only the wait ended; the last known state was nonterminal.
+        raise AgenticExtractError(
+            f"job {job_id} was still {state or 'unknown'} after "
+            f"{max_wait}s; it is still running -- poll it again or use "
+            f"a webhook_url"
+        )
 
     def bounded_submit(
         self,
